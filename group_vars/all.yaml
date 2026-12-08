@@ -33,13 +33,34 @@ oauth2_proxy_image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
 oauth2_proxy_client_id: nexus
 vault_kms_key_alias: exarep-vault-unseal
 
-# Artifact repository upstreams. Red Hat Lightwell is preferred ahead of public
-# repositories for everything it covers. Leave a Lightwell URL empty to skip it.
-# Lightwell credentials (lightwell_username, lightwell_token) go in local_vars.yaml.
-lightwell_maven_url: ""
-lightwell_pypi_url: ""
-public_maven_url: https://repo1.maven.org/maven2/
-public_pypi_url: https://pypi.org/
+# Artifact repositories. Nexus proxies Red Hat Lightwell only; there are no
+# public upstreams. Each Nexus group lists its members in this order:
+# Lightwell remediated, then Lightwell validated.
+# lightwell_username and lightwell_token are required in local_vars.yaml.
+# PyPI proxy URLs omit the trailing /simple/; Nexus appends it.
+lightwell_repositories:
+  - name: lightwell-java-remediated
+    format: maven
+    url: https://packages.redhat.com/lightwell/java/remediated/
+  - name: lightwell-java-validated
+    format: maven
+    url: https://packages.redhat.com/lightwell/java/validated/
+  - name: lightwell-python-remediated
+    format: pypi
+    url: https://packages.redhat.com/lightwell/python/remediated/
+  - name: lightwell-python-validated
+    format: pypi
+    url: https://packages.redhat.com/lightwell/python/validated/
+  - name: lightwell-javascript-validated
+    format: npm
+    url: https://packages.redhat.com/lightwell/javascript/validated/
+artifact_groups:
+  - name: exarep-maven
+    format: maven
+  - name: exarep-pypi
+    format: pypi
+  - name: exarep-npm
+    format: npm
 
 # SSO user profile defaults (override in local_vars.yaml as needed)
 idp_email: "{{ idp_username }}@{{ domain_name }}"

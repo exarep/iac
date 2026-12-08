@@ -56,14 +56,21 @@ SSO users get the `exarep-admin` role (admin without Nexus self-service password
 
 ### Artifact repositories and Red Hat Lightwell
 
-Exarep uses [Red Hat Lightwell](https://www.redhat.com/en/lightwell) for every dependency it covers. Nexus groups list the Lightwell proxies first, ahead of the public proxies:
+Nexus proxies [Red Hat Lightwell](https://www.redhat.com/en/lightwell) only. There are no public upstreams such as Maven Central, PyPI, or npmjs. Each group checks Lightwell remediated first, then Lightwell validated:
 
-| Group          | Format | Members (in order)                 | URL                                                       |
-| -------------- | ------ | ---------------------------------- | --------------------------------------------------------- |
-| `exarep-maven` | Maven  | `lightwell-maven`, `public-maven`  | `https://artifacts.exarep.com/repository/exarep-maven/`   |
-| `exarep-pypi`  | PyPI   | `lightwell-pypi`, `public-pypi`    | `https://artifacts.exarep.com/repository/exarep-pypi/simple` |
+| Group          | Format | Members (in order)                                          | Client URL                                                    |
+| :---           | :---   | :---                                                        | :---                                                          |
+| `exarep-maven` | Maven  | `lightwell-java-remediated`, `lightwell-java-validated`     | `https://artifacts.exarep.com/repository/exarep-maven/`       |
+| `exarep-pypi`  | PyPI   | `lightwell-python-remediated`, `lightwell-python-validated` | `https://artifacts.exarep.com/repository/exarep-pypi/simple/` |
+| `exarep-npm`   | npm    | `lightwell-javascript-validated`                            | `https://artifacts.exarep.com/repository/exarep-npm/`         |
 
-To enable Lightwell, set `lightwell_maven_url` and `lightwell_pypi_url` in `group_vars/all.yaml` and add `lightwell_username` / `lightwell_token` to `local_vars.yaml`, then re-run `pb-services-stack.yaml`. A Lightwell proxy is skipped while its URL is empty.
+Repository URLs live in `lightwell_repositories` in `group_vars/all.yaml`.
+
+All of `artifacts.exarep.com`, including repository URLs, sits behind the Keycloak browser sign-in through oauth2-proxy. Maven, pip, and npm cannot use the groups from the command line or pipelines yet.
+
+`lightwell_username` and `lightwell_token` are required in `local_vars.yaml`; `pb-services-stack.yaml` fails early without them.
+
+The playbook also deletes the public proxies Nexus creates on first boot (`maven-central`, `nuget.org-proxy`) and the default groups that contain them (`maven-public`, `nuget-group`).
 
 ### RHDP AWS Blank Open Environment
 
@@ -90,11 +97,11 @@ ansible.cfg
 
 ### Playbooks
 
-| Playbook                            | Purpose                                                                |
-| ----------------------------------- | ---------------------------------------------------------------------- |
-| `playbooks/pb-validate-aws.yaml`    | Verify AWS credentials and discover VPCs/subnets                       |
-| `playbooks/pb-services-host.yaml`   | Provision VPC, security group, key pair, RHEL EC2, and Elastic IP      |
-| `playbooks/pb-services-stack.yaml`  | DNS, Caddy TLS proxy, Keycloak, Nexus, Vault, oauth2-proxy SSO         |
+| Playbook                           | Purpose                                                                                       |
+| :---                               | :---                                                                                          |
+| `playbooks/pb-validate-aws.yaml`   | Verify AWS credentials and discover VPCs/subnets                                              |
+| `playbooks/pb-services-host.yaml`  | Provision VPC, security group, key pair, Vault KMS key and IAM role, RHEL EC2, and Elastic IP |
+| `playbooks/pb-services-stack.yaml` | DNS, Caddy TLS proxy, Keycloak, Nexus, Vault, oauth2-proxy SSO                                |
 
 ```shell
 ansible-playbook playbooks/pb-validate-aws.yaml
@@ -104,16 +111,18 @@ ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 
 ### Endpoints
 
-| Hostname                 | Service                                      |
-| ------------------------ | -------------------------------------------- |
-| `https://services.exarep.com`   | Services host landing page            |
-| `https://auth.exarep.com`       | Keycloak identity provider            |
-| `https://artifacts.exarep.com`  | Nexus (SSO via Keycloak)              |
-| `https://secrets.exarep.com`   | HashiCorp Vault                       |
+| Hostname                       | Service                    |
+| :---                           | :---                       |
+| `https://services.exarep.com`  | Services host landing page |
+| `https://auth.exarep.com`      | Keycloak identity provider |
+| `https://artifacts.exarep.com` | Nexus (SSO via Keycloak)   |
+| `https://secrets.exarep.com`   | HashiCorp Vault            |
 
 Open `https://artifacts.exarep.com`, sign in at Keycloak with the `idp_username` / `idp_password` from `local_vars.yaml`, and land in Nexus.
 
 ### Vault initialization
+
+Vault listens on plain HTTP inside the container; Caddy terminates TLS for `secrets.exarep.com`. The playbook sets the data and log directories to the container's `vault` user (UID 100, GID 1000).
 
 Vault auto-unseals via an AWS KMS key (`exarep-vault-unseal`). The `pb-services-host.yaml` playbook creates the KMS key, IAM role, and instance profile; the `pb-services-stack.yaml` playbook automatically initializes Vault on first deploy.
 

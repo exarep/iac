@@ -9,12 +9,8 @@ IDP_USERNAME='{{ idp_username }}'
 IDP_EMAIL='{{ idp_email }}'
 IDP_FIRST_NAME='{{ idp_first_name }}'
 IDP_LAST_NAME='{{ idp_last_name }}'
-export LIGHTWELL_MAVEN_URL='{{ lightwell_maven_url | default('') }}'
-export LIGHTWELL_PYPI_URL='{{ lightwell_pypi_url | default('') }}'
-export LIGHTWELL_USERNAME='{{ lightwell_username | default('') }}'
-export LIGHTWELL_TOKEN='{{ lightwell_token | default('') }}'
-export PUBLIC_MAVEN_URL='{{ public_maven_url }}'
-export PUBLIC_PYPI_URL='{{ public_pypi_url }}'
+export LIGHTWELL_USERNAME='{{ lightwell_username }}'
+export LIGHTWELL_TOKEN='{{ lightwell_token }}'
 # Local Nexus password is unused for SSO (Rut Auth); required only when creating the user record.
 SSO_USER_PASSWORD="$(python3 - <<'PY'
 import secrets
@@ -148,10 +144,9 @@ PY
   fi
 done
 
-# Artifact repositories: Red Hat Lightwell proxies (when configured) are listed
-# first in each group, ahead of the public proxies.
+# Artifact repositories: Red Hat Lightwell proxies only, grouped per format.
 repo_body() {
-  # Args: kind (proxy|group) format (maven|pypi) name [remote_url|members_csv] [use_lightwell_auth]
+  # Args: kind (proxy|group) format (maven|pypi|npm) name [remote_url|members_csv] [use_lightwell_auth]
   python3 - "$@" <<'PY'
 import json, os, sys
 kind, fmt, name, target = sys.argv[1:5]
@@ -197,21 +192,18 @@ upsert_repo() {
   fi
 }
 
-MAVEN_MEMBERS=""
-if [[ -n "${LIGHTWELL_MAVEN_URL}" ]]; then
-  upsert_repo proxy maven lightwell-maven "${LIGHTWELL_MAVEN_URL}" auth
-  MAVEN_MEMBERS="lightwell-maven,"
-fi
-upsert_repo proxy maven public-maven "${PUBLIC_MAVEN_URL}"
-upsert_repo group maven exarep-maven "${MAVEN_MEMBERS}public-maven"
+# Remove the public proxies Nexus creates on first boot (groups first, then proxies).
+for name in maven-public nuget-group maven-central nuget.org-proxy; do
+  podman exec exarep-nexus curl -s -o /dev/null -u "${AUTH}" -X DELETE \
+    "http://localhost:8081/service/rest/v1/repositories/${name}" || true
+done
 
-PYPI_MEMBERS=""
-if [[ -n "${LIGHTWELL_PYPI_URL}" ]]; then
-  upsert_repo proxy pypi lightwell-pypi "${LIGHTWELL_PYPI_URL}" auth
-  PYPI_MEMBERS="lightwell-pypi,"
-fi
-upsert_repo proxy pypi public-pypi "${PUBLIC_PYPI_URL}"
-upsert_repo group pypi exarep-pypi "${PYPI_MEMBERS}public-pypi"
+{% for repo in lightwell_repositories %}
+upsert_repo proxy {{ repo.format }} {{ repo.name }} '{{ repo.url }}' auth
+{% endfor %}
+{% for group in artifact_groups %}
+upsert_repo group {{ group.format }} {{ group.name }} '{{ lightwell_repositories | selectattr('format', 'equalto', group.format) | map(attribute='name') | join(',') }}'
+{% endfor %}
 
 PAYLOAD="$(python3 - <<'PY'
 import json

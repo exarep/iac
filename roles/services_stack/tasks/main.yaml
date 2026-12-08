@@ -41,6 +41,17 @@
     group: "200"
     mode: "0755"
 
+- name: Ensure Vault data and log directories are writable by container user vault (UID 100, GID 1000)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "100"
+    group: "1000"
+    mode: "0750"
+  loop:
+    - /opt/exarep/vault/data
+    - /opt/exarep/vault/logs
+
 - name: Deploy Caddyfile
   ansible.builtin.template:
     src: Caddyfile.j2
@@ -66,6 +77,14 @@
     src: start-stack.sh.j2
     dest: /opt/exarep/start-stack.sh
     mode: "0755"
+
+- name: Verify Red Hat Lightwell credentials are set
+  ansible.builtin.assert:
+    that:
+      - lightwell_username | default('') | length > 0
+      - lightwell_token | default('') | length > 0
+    fail_msg: Set lightwell_username and lightwell_token in local_vars.yaml. Nexus proxies Red Hat Lightwell only.
+    quiet: true
 
 - name: Deploy Nexus configuration script
   ansible.builtin.template:
@@ -151,7 +170,7 @@
 
 - name: Wait for Vault container health
   ansible.builtin.command:
-    cmd: podman exec exarep-vault vault status -format=json
+    cmd: podman exec -e VAULT_ADDR=http://127.0.0.1:8200 exarep-vault vault status -format=json
   register: vault_ready
   retries: 30
   delay: 10
