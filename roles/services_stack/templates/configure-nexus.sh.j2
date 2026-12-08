@@ -9,6 +9,12 @@ IDP_USERNAME='{{ idp_username }}'
 IDP_EMAIL='{{ idp_email }}'
 IDP_FIRST_NAME='{{ idp_first_name }}'
 IDP_LAST_NAME='{{ idp_last_name }}'
+export LIGHTWELL_MAVEN_URL='{{ lightwell_maven_url | default('') }}'
+export LIGHTWELL_PYPI_URL='{{ lightwell_pypi_url | default('') }}'
+export LIGHTWELL_USERNAME='{{ lightwell_username | default('') }}'
+export LIGHTWELL_TOKEN='{{ lightwell_token | default('') }}'
+export PUBLIC_MAVEN_URL='{{ public_maven_url }}'
+export PUBLIC_PYPI_URL='{{ public_pypi_url }}'
 # Local Nexus password is unused for SSO (Rut Auth); required only when creating the user record.
 SSO_USER_PASSWORD="$(python3 - <<'PY'
 import secrets
@@ -141,6 +147,71 @@ PY
       -d "${BODY}" >/dev/null || true
   fi
 done
+
+# Artifact repositories: Red Hat Lightwell proxies (when configured) are listed
+# first in each group, ahead of the public proxies.
+repo_body() {
+  # Args: kind (proxy|group) format (maven|pypi) name [remote_url|members_csv] [use_lightwell_auth]
+  python3 - "$@" <<'PY'
+import json, os, sys
+kind, fmt, name, target = sys.argv[1:5]
+auth = len(sys.argv) > 5 and sys.argv[5] == "auth"
+body = {
+    "name": name,
+    "online": True,
+    "storage": {"blobStoreName": "default", "strictContentTypeValidation": True},
+}
+if kind == "proxy":
+    body["proxy"] = {"remoteUrl": target, "contentMaxAge": 1440, "metadataMaxAge": 1440}
+    body["negativeCache"] = {"enabled": True, "timeToLive": 1440}
+    body["httpClient"] = {"blocked": False, "autoBlock": True}
+    if auth:
+        body["httpClient"]["authentication"] = {
+            "type": "username",
+            "username": os.environ["LIGHTWELL_USERNAME"],
+            "password": os.environ["LIGHTWELL_TOKEN"],
+        }
+    if fmt == "maven":
+        body["maven"] = {"versionPolicy": "RELEASE", "layoutPolicy": "PERMISSIVE"}
+else:
+    body["group"] = {"memberNames": [m for m in target.split(",") if m]}
+print(json.dumps(body))
+PY
+}
+
+upsert_repo() {
+  # Args: kind format name target [auth]
+  local kind="$1" fmt="$2" name="$3"
+  local body code
+  body="$(repo_body "$@")"
+  code="$(podman exec exarep-nexus curl -s -o /dev/null -w '%{http_code}' -u "${AUTH}" \
+    "http://localhost:8081/service/rest/v1/repositories/${name}" || true)"
+  if [[ "${code}" == "200" ]]; then
+    printf '%s' "${body}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X PUT \
+      -H "Content-Type: application/json" \
+      "http://localhost:8081/service/rest/v1/repositories/${fmt}/${kind}/${name}" -d @- >/dev/null
+  else
+    printf '%s' "${body}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+      -H "Content-Type: application/json" \
+      "http://localhost:8081/service/rest/v1/repositories/${fmt}/${kind}" -d @- >/dev/null
+  fi
+}
+
+MAVEN_MEMBERS=""
+if [[ -n "${LIGHTWELL_MAVEN_URL}" ]]; then
+  upsert_repo proxy maven lightwell-maven "${LIGHTWELL_MAVEN_URL}" auth
+  MAVEN_MEMBERS="lightwell-maven,"
+fi
+upsert_repo proxy maven public-maven "${PUBLIC_MAVEN_URL}"
+upsert_repo group maven exarep-maven "${MAVEN_MEMBERS}public-maven"
+
+PYPI_MEMBERS=""
+if [[ -n "${LIGHTWELL_PYPI_URL}" ]]; then
+  upsert_repo proxy pypi lightwell-pypi "${LIGHTWELL_PYPI_URL}" auth
+  PYPI_MEMBERS="lightwell-pypi,"
+fi
+upsert_repo proxy pypi public-pypi "${PUBLIC_PYPI_URL}"
+upsert_repo group pypi exarep-pypi "${PYPI_MEMBERS}public-pypi"
 
 PAYLOAD="$(python3 - <<'PY'
 import json

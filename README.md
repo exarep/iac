@@ -1,6 +1,6 @@
 # Infrastructure as Code
 
-Ansible playbooks for Exarep infrastructure on an RHDP AWS Blank Open Environment. Route53 hosts the zone; Cloudflare A records forward to the services host Elastic IP. Existing services (Keycloak, Nexus) run on a shared EC2 host behind a host-header proxy on 443.
+Ansible playbooks for Exarep infrastructure on an RHDP AWS Blank Open Environment. Route53 hosts the zone; Cloudflare A records forward to the services host Elastic IP. Existing services (Keycloak, Nexus, Vault) run on a shared EC2 host behind a host-header proxy on 443.
 
 ## Setup
 
@@ -48,9 +48,22 @@ oauth2_proxy_cookie_secret: "generate-a-32-byte-urlsafe-secret"
 nexus_admin_password: "generate-a-strong-password"
 idp_username: demo
 idp_password: "replace-me"
+lightwell_username: "replace-me"
+lightwell_token: "replace-me"
 ```
 
 SSO users get the `exarep-admin` role (admin without Nexus self-service password change). Keep the local Nexus `admin` account for break-glass access.
+
+### Artifact repositories and Red Hat Lightwell
+
+Exarep uses [Red Hat Lightwell](https://www.redhat.com/en/lightwell) for every dependency it covers. Nexus groups list the Lightwell proxies first, ahead of the public proxies:
+
+| Group          | Format | Members (in order)                 | URL                                                       |
+| -------------- | ------ | ---------------------------------- | --------------------------------------------------------- |
+| `exarep-maven` | Maven  | `lightwell-maven`, `public-maven`  | `https://artifacts.exarep.com/repository/exarep-maven/`   |
+| `exarep-pypi`  | PyPI   | `lightwell-pypi`, `public-pypi`    | `https://artifacts.exarep.com/repository/exarep-pypi/simple` |
+
+To enable Lightwell, set `lightwell_maven_url` and `lightwell_pypi_url` in `group_vars/all.yaml` and add `lightwell_username` / `lightwell_token` to `local_vars.yaml`, then re-run `pb-services-stack.yaml`. A Lightwell proxy is skipped while its URL is empty.
 
 ### RHDP AWS Blank Open Environment
 
@@ -81,7 +94,7 @@ ansible.cfg
 | ----------------------------------- | ---------------------------------------------------------------------- |
 | `playbooks/pb-validate-aws.yaml`    | Verify AWS credentials and discover VPCs/subnets                       |
 | `playbooks/pb-services-host.yaml`   | Provision VPC, security group, key pair, RHEL EC2, and Elastic IP      |
-| `playbooks/pb-services-stack.yaml`  | DNS, Caddy TLS proxy, Keycloak, Nexus, oauth2-proxy SSO                |
+| `playbooks/pb-services-stack.yaml`  | DNS, Caddy TLS proxy, Keycloak, Nexus, Vault, oauth2-proxy SSO         |
 
 ```shell
 ansible-playbook playbooks/pb-validate-aws.yaml
@@ -96,8 +109,25 @@ ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 | `https://services.exarep.com`   | Services host landing page            |
 | `https://auth.exarep.com`       | Keycloak identity provider            |
 | `https://artifacts.exarep.com`  | Nexus (SSO via Keycloak)              |
+| `https://secrets.exarep.com`   | HashiCorp Vault                       |
 
 Open `https://artifacts.exarep.com`, sign in at Keycloak with the `idp_username` / `idp_password` from `local_vars.yaml`, and land in Nexus.
+
+### Vault initialization
+
+Vault auto-unseals via an AWS KMS key (`exarep-vault-unseal`). The `pb-services-host.yaml` playbook creates the KMS key, IAM role, and instance profile; the `pb-services-stack.yaml` playbook automatically initializes Vault on first deploy.
+
+After first run, the root token and recovery keys are saved to `.vault-init.json` (gitignored). Vault auto-unseals on every container or host restart — no manual intervention required.
+
+To interact with Vault after deployment:
+
+```shell
+export VAULT_ADDR=https://secrets.exarep.com
+export VAULT_TOKEN=$(jq -r .root_token .vault-init.json)
+vault status
+```
+
+The Vault UI is available at `https://secrets.exarep.com`.
 
 SSH to the host:
 

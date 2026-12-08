@@ -7,6 +7,7 @@ domain_name: exarep.com
 services_hostname: services.exarep.com
 idp_hostname: auth.exarep.com
 artifact_hostname: artifacts.exarep.com
+vault_hostname: secrets.exarep.com
 
 # Services host foundation
 services_host_vpc_name: exarep
@@ -27,8 +28,18 @@ keycloak_image: quay.io/keycloak/keycloak:26.3
 postgres_image: docker.io/library/postgres:16
 nexus_image: docker.io/sonatype/nexus3:3.84.1
 caddy_image: docker.io/library/caddy:2.10
+vault_image: docker.io/hashicorp/vault:1.19
 oauth2_proxy_image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
 oauth2_proxy_client_id: nexus
+vault_kms_key_alias: exarep-vault-unseal
+
+# Artifact repository upstreams. Red Hat Lightwell is preferred ahead of public
+# repositories for everything it covers. Leave a Lightwell URL empty to skip it.
+# Lightwell credentials (lightwell_username, lightwell_token) go in local_vars.yaml.
+lightwell_maven_url: ""
+lightwell_pypi_url: ""
+public_maven_url: https://repo1.maven.org/maven2/
+public_pypi_url: https://pypi.org/
 
 # SSO user profile defaults (override in local_vars.yaml as needed)
 idp_email: "{{ idp_username }}@{{ domain_name }}"

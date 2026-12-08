@@ -15,3 +15,7 @@
 		header_up -REMOTE_USER
 	}
 }
+
+{{ vault_hostname }} {
+	reverse_proxy exarep-vault:8200
+}

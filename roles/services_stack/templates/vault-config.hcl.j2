@@ -1,0 +1,16 @@
+storage "file" {
+  path = "/vault/file"
+}
+
+listener "tcp" {
+  address     = "0.0.0.0:8200"
+  tls_disable = 1
+}
+
+seal "awskms" {
+  region     = "{{ aws_region }}"
+  kms_key_id = "alias/{{ vault_kms_key_alias }}"
+}
+
+api_addr = "https://{{ vault_hostname }}"
+ui       = true

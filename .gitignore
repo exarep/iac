@@ -36,6 +36,7 @@ id_ed25519
 *_ed25519
 
 # Local overrides (may contain secrets)
+.vault-init.json
 **/group_vars/**/vault.yaml
 **/group_vars/**/vault.yml
 **/host_vars/**/vault.yaml

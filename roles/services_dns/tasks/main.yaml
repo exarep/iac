@@ -20,6 +20,7 @@
     - "{{ services_hostname }}"
     - "{{ idp_hostname }}"
     - "{{ artifact_hostname }}"
+    - "{{ vault_hostname }}"
 
 - name: Ensure Cloudflare A records forward to the services host EIP
   community.general.cloudflare_dns:
@@ -35,6 +36,7 @@
     - services
     - auth
     - artifacts
+    - secrets
   no_log: true
 
 - name: Display DNS summary
@@ -42,6 +44,6 @@
     msg:
       - "EIP: {{ services_host_public_ip }}"
       - "Route53 zone ID: {{ services_route53_zone.zone_id }}"
-      - "Cloudflare A records updated for services/auth/artifacts"
+      - "Cloudflare A records updated for services/auth/artifacts/secrets"
       - "Route53 name servers: {{ services_route53_zone.name_servers | default(services_route53_zone.set.NameServers | default([])) }}"
       - "Point registrar/Cloudflare NS at Route53 name servers for full AWS DNS authority when ready."

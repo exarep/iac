@@ -28,6 +28,10 @@
     - /opt/exarep/keycloak/import
     - /opt/exarep/nexus-data
     - /opt/exarep/postgres
+    - /opt/exarep/vault
+    - /opt/exarep/vault/config
+    - /opt/exarep/vault/data
+    - /opt/exarep/vault/logs
 
 - name: Ensure nexus data directory is writable by container UID 200
   ansible.builtin.file:
@@ -41,6 +45,12 @@
   ansible.builtin.template:
     src: Caddyfile.j2
     dest: /opt/exarep/caddy/Caddyfile
+    mode: "0644"
+
+- name: Deploy Vault server configuration
+  ansible.builtin.template:
+    src: vault-config.hcl.j2
+    dest: /opt/exarep/vault/config/vault.hcl
     mode: "0644"
 
 - name: Deploy Keycloak realm import
@@ -83,6 +93,7 @@
     - "{{ postgres_image }}"
     - "{{ nexus_image }}"
     - "{{ oauth2_proxy_image }}"
+    - "{{ vault_image }}"
   register: services_stack_pull
   changed_when: "'Downloading' in services_stack_pull.stdout or 'Copying' in services_stack_pull.stdout"
 
@@ -138,7 +149,80 @@
   delay: 10
   until: artifacts_https_ready is succeeded
 
-- name: Configure Nexus Rut Auth for Keycloak identity headers
+- name: Wait for Vault container health
+  ansible.builtin.command:
+    cmd: podman exec exarep-vault vault status -format=json
+  register: vault_ready
+  retries: 30
+  delay: 10
+  until: vault_ready.rc == 0 or vault_ready.rc == 2
+  changed_when: false
+  failed_when: vault_ready.rc not in [0, 2]
+
+- name: Wait for public HTTPS on secrets hostname
+  ansible.builtin.uri:
+    url: "https://{{ vault_hostname }}/v1/sys/health"
+    method: GET
+    validate_certs: true
+    status_code: [200, 429, 472, 473, 501, 503]
+  delegate_to: localhost
+  become: false
+  register: vault_https_ready
+  retries: 60
+  delay: 10
+  until: vault_https_ready is succeeded
+
+- name: Check Vault initialization status
+  ansible.builtin.uri:
+    url: "https://{{ vault_hostname }}/v1/sys/health"
+    method: GET
+    validate_certs: true
+    status_code: [200, 429, 472, 473, 501, 503]
+  delegate_to: localhost
+  become: false
+  register: vault_health
+
+- name: Initialize Vault with KMS auto-unseal
+  ansible.builtin.uri:
+    url: "https://{{ vault_hostname }}/v1/sys/init"
+    method: PUT
+    body_format: json
+    body:
+      recovery_shares: 1
+      recovery_threshold: 1
+    validate_certs: true
+    status_code: [200]
+  delegate_to: localhost
+  become: false
+  register: vault_init_result
+  when: vault_health.status == 501
+  no_log: true
+
+- name: Save Vault initialization credentials
+  ansible.builtin.copy:
+    content: "{{ vault_init_result.json | to_nice_json }}\n"
+    dest: "{{ playbook_dir }}/../.vault-init.json"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when: vault_health.status == 501
+  no_log: true
+
+- name: Wait for Vault to become active after initialization
+  ansible.builtin.uri:
+    url: "https://{{ vault_hostname }}/v1/sys/health"
+    method: GET
+    validate_certs: true
+    status_code: [200]
+  delegate_to: localhost
+  become: false
+  register: vault_active
+  retries: 30
+  delay: 5
+  until: vault_active is succeeded
+  when: vault_health.status == 501
+
+- name: Configure Nexus SSO and artifact repositories
   ansible.builtin.command:
     cmd: /opt/exarep/configure-nexus.sh
   register: nexus_configure
@@ -152,4 +236,6 @@
     msg:
       - "Keycloak: https://{{ idp_hostname }}/"
       - "Nexus via SSO: https://{{ artifact_hostname }}/"
+      - "Vault: https://{{ vault_hostname }}/"
       - "Login user: {{ idp_username }}"
+      - "Vault auto-unseals via AWS KMS. Credentials saved to .vault-init.json on first run."

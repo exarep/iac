@@ -78,6 +78,14 @@ for _ in $(seq 1 90); do
   sleep 5
 done
 
+# Vault
+ensure_running exarep-vault \
+  --cap-add IPC_LOCK \
+  -v /opt/exarep/vault/config:/vault/config:Z \
+  -v /opt/exarep/vault/data:/vault/file:Z \
+  -v /opt/exarep/vault/logs:/vault/logs:Z \
+  {{ vault_image }} vault server -config=/vault/config/vault.hcl
+
 force_running exarep-caddy \
   -p 80:80 \
   -p 443:443 \

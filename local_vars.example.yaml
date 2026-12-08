@@ -11,6 +11,9 @@ oauth2_proxy_cookie_secret: "generate-a-32-byte-urlsafe-secret"
 nexus_admin_password: "generate-a-strong-password"
 idp_username: demo
 idp_password: "replace-me"
+# Red Hat Lightwell repository credentials (used when lightwell_*_url is set)
+lightwell_username: "replace-me"
+lightwell_token: "replace-me"
 # Optional profile overrides (defaults derive from idp_username + domain_name):
 # idp_email: demo@exarep.com
 # idp_first_name: Demo

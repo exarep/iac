@@ -121,6 +121,49 @@
   ansible.builtin.set_fact:
     services_host_ami_id: "{{ (services_host_amis.images | sort(attribute='creation_date') | last).image_id }}"
 
+- name: Ensure Vault auto-unseal KMS key exists
+  amazon.aws.kms_key:
+    alias: "{{ vault_kms_key_alias }}"
+    description: Vault auto-unseal key for Exarep services host
+    region: "{{ aws_region }}"
+    enabled: true
+    key_usage: ENCRYPT_DECRYPT
+    key_spec: SYMMETRIC_DEFAULT
+    tags:
+      Name: "{{ vault_kms_key_alias }}"
+    state: present
+  register: services_host_kms_key
+
+- name: Ensure Vault KMS unseal IAM policy exists
+  amazon.aws.iam_managed_policy:
+    policy_name: exarep-vault-kms-unseal
+    policy:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Action:
+            - kms:Encrypt
+            - kms:Decrypt
+            - kms:DescribeKey
+          Resource: "{{ services_host_kms_key.key_arn }}"
+    state: present
+  register: services_host_kms_policy
+
+- name: Ensure Vault IAM role and instance profile exist
+  amazon.aws.iam_role:
+    name: exarep-vault-unseal
+    assume_role_policy_document:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Principal:
+            Service: ec2.amazonaws.com
+          Action: sts:AssumeRole
+    managed_policies:
+      - "{{ services_host_kms_policy.policy.arn }}"
+    create_instance_profile: true
+    state: present
+
 - name: Ensure services host EC2 instance exists
   amazon.aws.ec2_instance:
     name: "{{ services_hostname }}"
@@ -128,6 +171,7 @@
     key_name: "{{ services_host_key_name }}"
     instance_type: "{{ services_host_instance_type }}"
     image_id: "{{ services_host_ami_id }}"
+    instance_role: exarep-vault-unseal
     vpc_subnet_id: "{{ services_host_subnet.subnet.id }}"
     security_groups:
       - "{{ services_host_sg.group_id }}"
