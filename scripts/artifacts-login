@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Sign in to the Exarep artifact repository and configure Maven, npm, and pip.
+
+Developers (browser sign-in through Keycloak, token valid for a working day):
+
+    artifacts-login
+
+Pipelines (client credentials from the environment):
+
+    EXAREP_ARTIFACTS_CLIENT_SECRET=... artifacts-login --pipeline
+
+Clients only use the stable paths /maven/, /pypi/simple/, and /npm/ on
+artifacts.exarep.com, so the repository provider behind them can change
+without any client changes. Run again when the token expires.
+
+Files written (only when absent or previously written by this tool):
+    ~/.m2/settings.xml          Maven mirror and bearer token
+    ~/.m2/settings-exarep.xml   Always written; use with `mvn -s` if you keep your own settings.xml
+    ~/.npmrc                    registry and _authToken lines only; other lines are kept
+    ~/.config/pip/pip.conf      index-url
+    ~/.netrc                    machine entry for the artifact host only; used by pip
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+MARKER = "Managed by exarep artifacts-login"
+BASE_URL = os.environ.get("EXAREP_ARTIFACTS_URL", "https://artifacts.exarep.com").rstrip("/")
+ISSUER = os.environ.get("EXAREP_ISSUER", "https://auth.exarep.com/realms/exarep").rstrip("/")
+HOST = urllib.parse.urlparse(BASE_URL).hostname
+HOME = Path.home()
+CACHE_FILE = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "exarep" / "artifacts-token"
+
+
+def log(message):
+    print(message, file=sys.stderr)
+
+
+def post_form(url, fields):
+    data = urllib.parse.urlencode(fields).encode()
+    request = urllib.request.Request(url, data=data, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8", "replace")
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError:
+            raise SystemExit(f"{url} returned HTTP {error.code}: {body[:200]}")
+
+
+def device_login(client_id):
+    device = post_form(f"{ISSUER}/protocol/openid-connect/auth/device", {"client_id": client_id, "scope": "openid"})
+    if "device_code" not in device:
+        raise SystemExit(f"Device sign-in is not available: {device}")
+    log("Open this URL in a browser and approve the sign-in:")
+    log(f"  {device.get('verification_uri_complete') or device['verification_uri']}")
+    log(f"Code: {device['user_code']}")
+    interval = int(device.get("interval", 5))
+    deadline = time.time() + int(device.get("expires_in", 600))
+    while time.time() < deadline:
+        time.sleep(interval)
+        response = post_form(f"{ISSUER}/protocol/openid-connect/token", {
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": client_id,
+            "device_code": device["device_code"],
+        })
+        if "access_token" in response:
+            return response
+        error = response.get("error")
+        if error == "slow_down":
+            interval += 5
+        elif error != "authorization_pending":
+            raise SystemExit(f"Sign-in failed: {response}")
+    raise SystemExit("Sign-in timed out.")
+
+
+def pipeline_login(client_id):
+    secret = os.environ.get("EXAREP_ARTIFACTS_CLIENT_SECRET")
+    if not secret:
+        raise SystemExit("Set EXAREP_ARTIFACTS_CLIENT_SECRET for --pipeline.")
+    response = post_form(f"{ISSUER}/protocol/openid-connect/token", {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": secret,
+    })
+    if "access_token" not in response:
+        raise SystemExit(f"Token request failed: {response}")
+    return response
+
+
+def write_private(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(content)
+    os.chmod(path, 0o600)
+
+
+def is_ours(path):
+    return not path.exists() or MARKER in path.read_text()
+
+
+def maven_settings(token):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!-- {MARKER}. Rewritten on each sign-in; do not edit. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <servers>
+    <server>
+      <id>exarep</id>
+      <configuration>
+        <httpHeaders>
+          <property>
+            <name>Authorization</name>
+            <value>Bearer {token}</value>
+          </property>
+        </httpHeaders>
+      </configuration>
+    </server>
+  </servers>
+  <mirrors>
+    <mirror>
+      <id>exarep</id>
+      <name>Exarep artifact repository</name>
+      <mirrorOf>*</mirrorOf>
+      <url>{BASE_URL}/maven/</url>
+    </mirror>
+  </mirrors>
+</settings>
+"""
+
+
+def configure_maven(token):
+    content = maven_settings(token)
+    write_private(HOME / ".m2" / "settings-exarep.xml", content)
+    settings = HOME / ".m2" / "settings.xml"
+    if is_ours(settings):
+        write_private(settings, content)
+        log(f"Maven: {settings}")
+    else:
+        log(f"Maven: kept your {settings}; use `mvn -s {settings.parent / 'settings-exarep.xml'}` or merge it.")
+
+
+def configure_npm(token):
+    npmrc = HOME / ".npmrc"
+    auth_key = f"//{HOST}/:_authToken"
+    keep = []
+    if npmrc.exists():
+        for line in npmrc.read_text().splitlines():
+            key = line.split("=", 1)[0].strip()
+            if key in ("registry", auth_key) or MARKER in line:
+                continue
+            keep.append(line)
+    keep += [f"# {MARKER}", f"registry={BASE_URL}/npm/", f"{auth_key}={token}"]
+    write_private(npmrc, "\n".join(keep) + "\n")
+    log(f"npm: {npmrc}")
+
+
+def configure_pip(token):
+    pip_conf = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "pip" / "pip.conf"
+    if is_ours(pip_conf):
+        pip_conf.parent.mkdir(parents=True, exist_ok=True)
+        pip_conf.write_text(f"# {MARKER}\n[global]\nindex-url = {BASE_URL}/pypi/simple/\n")
+        log(f"pip: {pip_conf}")
+    else:
+        log(f"pip: kept your {pip_conf}; set index-url = {BASE_URL}/pypi/simple/")
+
+    netrc = HOME / ".netrc"
+    lines = netrc.read_text().splitlines() if netrc.exists() else []
+    if any(line.split()[:2] == ["machine", HOST] and len(line.split()) < 6 for line in lines):
+        log(f"pip: {netrc} has a multi-line entry for {HOST}; remove it and run again.")
+        return
+    lines = [line for line in lines if line.split()[:2] != ["machine", HOST]]
+    lines.append(f"machine {HOST} login token password {token}")
+    write_private(netrc, "\n".join(lines) + "\n")
+    log(f"pip credentials: {netrc}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pipeline", action="store_true", help="use client credentials (EXAREP_ARTIFACTS_CLIENT_SECRET)")
+    parser.add_argument("--client-id", help="Keycloak client (default artifacts-cli, or artifacts-pipeline with --pipeline)")
+    parser.add_argument("--tools", default="maven,npm,pip", help="comma-separated tools to configure (default: maven,npm,pip)")
+    parser.add_argument("--print-env", action="store_true", help="print an export line for EXAREP_ARTIFACTS_TOKEN")
+    args = parser.parse_args()
+
+    if args.pipeline:
+        response = pipeline_login(args.client_id or os.environ.get("EXAREP_ARTIFACTS_CLIENT_ID", "artifacts-pipeline"))
+    else:
+        response = device_login(args.client_id or "artifacts-cli")
+    token = response["access_token"]
+    write_private(CACHE_FILE, token)
+
+    configure = {"maven": configure_maven, "npm": configure_npm, "pip": configure_pip}
+    for tool in filter(None, (t.strip() for t in args.tools.split(","))):
+        if tool not in configure:
+            raise SystemExit(f"Unknown tool: {tool}")
+        configure[tool](token)
+
+    hours = int(response.get("expires_in", 0)) // 3600
+    minutes = int(response.get("expires_in", 0)) % 3600 // 60
+    log(f"Signed in. Token valid for {hours}h{minutes:02d}m. Run artifacts-login again when it expires.")
+    if args.print_env:
+        print(f"export EXAREP_ARTIFACTS_TOKEN='{token}'")
+
+
+if __name__ == "__main__":
+    main()

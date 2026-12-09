@@ -1,0 +1,190 @@
+---
+# Keycloak clients for artifact repository access (command line, pipelines) and Vault sign-in.
+# Uses the admin REST API so it applies to existing realms (realm import only runs once).
+
+- name: Get Keycloak admin access token
+  ansible.builtin.uri:
+    url: "https://{{ idp_hostname }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      grant_type: password
+      client_id: admin-cli
+      username: "{{ keycloak_admin_user }}"
+      password: "{{ keycloak_admin_password }}"
+    status_code: [200]
+  register: keycloak_admin_token
+  no_log: true
+
+- name: Set Keycloak admin API facts
+  ansible.builtin.set_fact:
+    keycloak_admin_api: "https://{{ idp_hostname }}/admin/realms/{{ keycloak_realm }}"
+    keycloak_admin_headers:
+      Authorization: "Bearer {{ keycloak_admin_token.json.access_token }}"
+    keycloak_managed_clients:
+      - clientId: "{{ artifacts_cli_client_id }}"
+        name: Artifact repository command-line access
+        enabled: true
+        protocol: openid-connect
+        publicClient: true
+        standardFlowEnabled: false
+        implicitFlowEnabled: false
+        directAccessGrantsEnabled: false
+        serviceAccountsEnabled: false
+        attributes:
+          oauth2.device.authorization.grant.enabled: "true"
+          access.token.lifespan: "{{ artifacts_cli_token_lifespan_seconds | string }}"
+      - clientId: "{{ artifacts_pipeline_client_id }}"
+        name: Artifact repository pipeline access
+        enabled: true
+        protocol: openid-connect
+        publicClient: false
+        clientAuthenticatorType: client-secret
+        secret: "{{ artifacts_pipeline_client_secret }}"
+        standardFlowEnabled: false
+        implicitFlowEnabled: false
+        directAccessGrantsEnabled: false
+        serviceAccountsEnabled: true
+      - clientId: "{{ vault_oidc_client_id }}"
+        name: HashiCorp Vault
+        enabled: true
+        protocol: openid-connect
+        publicClient: false
+        clientAuthenticatorType: client-secret
+        secret: "{{ vault_oidc_client_secret }}"
+        standardFlowEnabled: true
+        implicitFlowEnabled: false
+        directAccessGrantsEnabled: false
+        serviceAccountsEnabled: false
+        redirectUris:
+          - "https://{{ vault_hostname }}/ui/vault/auth/oidc/oidc/callback"
+          - "http://localhost:8250/oidc/callback"
+        webOrigins:
+          - "https://{{ vault_hostname }}"
+  no_log: true
+
+- name: Look up managed Keycloak clients
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients?clientId={{ item.clientId | urlencode }}"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_managed_clients }}"
+  loop_control:
+    label: "{{ item.clientId }}"
+  register: keycloak_client_lookup
+  no_log: true
+
+- name: Create managed Keycloak clients
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ item.item }}"
+    status_code: [201]
+  loop: "{{ keycloak_client_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.clientId }}"
+  when: item.json | length == 0
+  changed_when: true
+  no_log: true
+
+- name: Update managed Keycloak clients
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ item.json[0].id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ item.json[0] | combine(item.item, recursive=true) }}"
+    status_code: [204]
+  loop: "{{ keycloak_client_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.clientId }}"
+  when: item.json | length > 0
+  changed_when: false
+  no_log: true
+
+- name: Read managed Keycloak client IDs
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients?clientId={{ item.clientId | urlencode }}"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_managed_clients }}"
+  loop_control:
+    label: "{{ item.clientId }}"
+  register: keycloak_client_ids
+  no_log: true
+
+- name: Read existing protocol mappers on managed Keycloak clients
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ item.json[0].id }}/protocol-mappers/models"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_client_ids.results }}"
+  loop_control:
+    label: "{{ item.item.clientId }}"
+  register: keycloak_client_mappers
+  no_log: true
+
+- name: Set wanted protocol mappers per client
+  ansible.builtin.set_fact:
+    keycloak_nexus_audience_mapper:
+      name: nexus-audience
+      protocol: openid-connect
+      protocolMapper: oidc-audience-mapper
+      config:
+        included.client.audience: "{{ oauth2_proxy_client_id }}"
+        access.token.claim: "true"
+        id.token.claim: "false"
+        introspection.token.claim: "true"
+    keycloak_groups_mapper:
+      name: groups
+      protocol: openid-connect
+      protocolMapper: oidc-group-membership-mapper
+      config:
+        claim.name: groups
+        full.path: "false"
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+        introspection.token.claim: "true"
+
+# nexus-audience lets oauth2-proxy accept artifact tokens; groups drives Vault access.
+- name: Add protocol mappers to managed Keycloak clients
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ item.0.item.json[0].id }}/protocol-mappers/models"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ item.1 }}"
+    status_code: [201]
+  loop: >-
+    {{ (keycloak_client_mappers.results | selectattr('item.item.clientId', 'in', [artifacts_cli_client_id, artifacts_pipeline_client_id])
+        | product([keycloak_nexus_audience_mapper]) | list)
+       + (keycloak_client_mappers.results | selectattr('item.item.clientId', 'equalto', vault_oidc_client_id)
+        | product([keycloak_groups_mapper]) | list) }}
+  loop_control:
+    label: "{{ item.0.item.item.clientId }}: {{ item.1.name }}"
+  when: item.0.json | selectattr('name', 'equalto', item.1.name) | list | length == 0
+  changed_when: true
+  no_log: true
+
+- name: Read pipeline service account user
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ (keycloak_client_ids.results | selectattr('item.clientId', 'equalto', artifacts_pipeline_client_id) | first).json[0].id }}/service-account-user"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: artifacts_pipeline_user
+  no_log: true
+
+# oauth2-proxy requires a verified email on every session, including service accounts.
+- name: Set verified email on pipeline service account
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ artifacts_pipeline_user.json.id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ artifacts_pipeline_user.json | combine({'email': artifacts_pipeline_client_id ~ '@' ~ domain_name, 'emailVerified': true}) }}"
+    status_code: [204]
+  changed_when: false
+  no_log: true

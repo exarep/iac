@@ -168,6 +168,20 @@
   delay: 10
   until: artifacts_https_ready is succeeded
 
+- name: Configure Keycloak clients for command-line and pipeline artifact access
+  ansible.builtin.include_tasks:
+    file: keycloak_clients.yaml
+    apply:
+      delegate_to: localhost
+      become: false
+
+- name: Configure example users in the Keycloak realm
+  ansible.builtin.include_tasks:
+    file: keycloak_users.yaml
+    apply:
+      delegate_to: localhost
+      become: false
+
 - name: Wait for Vault container health
   ansible.builtin.command:
     cmd: podman exec -e VAULT_ADDR=http://127.0.0.1:8200 exarep-vault vault status -format=json
@@ -240,6 +254,13 @@
   delay: 5
   until: vault_active is succeeded
   when: vault_health.status == 501
+
+- name: Configure Vault sign-in through Keycloak
+  ansible.builtin.include_tasks:
+    file: vault_oidc.yaml
+    apply:
+      delegate_to: localhost
+      become: false
 
 - name: Configure Nexus SSO and artifact repositories
   ansible.builtin.command:

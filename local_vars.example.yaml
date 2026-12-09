@@ -9,11 +9,60 @@ keycloak_db_password: "generate-a-strong-password"
 oauth2_proxy_client_secret: "generate-a-strong-password"
 oauth2_proxy_cookie_secret: "generate-a-32-byte-urlsafe-secret"
 nexus_admin_password: "generate-a-strong-password"
+artifacts_pipeline_client_secret: "generate-a-strong-password"
+vault_oidc_client_secret: "generate-a-strong-password"
 idp_username: demo
 idp_password: "replace-me"
 # Red Hat Lightwell repository credentials (required)
 lightwell_username: "replace-me"
 lightwell_token: "replace-me"
+# Example users in Keycloak realms. Passwords are set on every playbook run.
+# groups grant access; see access_groups in group_vars/all.yaml.
+realm:
+  exarep:
+    users:
+      - username: frank
+        first_name: Frank
+        last_name: Frontend
+        email: frank@exarep.com
+        password: "generate-a-strong-password"
+        groups: [developers]
+      - username: olivia
+        first_name: Olivia
+        last_name: Ops
+        email: olivia@exarep.com
+        password: "generate-a-strong-password"
+        groups: [ops]
+      - username: priya
+        first_name: Priya
+        last_name: Platform
+        email: priya@exarep.com
+        password: "generate-a-strong-password"
+        groups: [platform-engineers]
+      - username: alice
+        first_name: Alice
+        last_name: Api
+        email: alice@exarep.com
+        password: "generate-a-strong-password"
+        groups: [developers]
+      - username: mary
+        first_name: Mary
+        last_name: Manager
+        email: mary@exarep.com
+        password: "generate-a-strong-password"
+        groups: [leadership]
+      - username: dana
+        first_name: Dana
+        last_name: Director
+        email: dana@exarep.com
+        password: "generate-a-strong-password"
+        groups: [leadership]
+      - username: vanessa
+        first_name: Vanessa
+        last_name: Vicep
+        email: vanessa@exarep.com
+        password: "generate-a-strong-password"
+        groups: [leadership]
 # Optional profile overrides (defaults derive from idp_username + domain_name):
 # idp_email: demo@exarep.com
 # idp_first_name: Demo

@@ -59,7 +59,7 @@ fi
 podman exec exarep-nexus curl -sf -u "${AUTH}" -X PUT \
   -H "Content-Type: application/json" \
   "http://localhost:8081/service/rest/v1/security/realms/active" \
-  -d '["rutauth-realm","NexusAuthenticatingRealm","DefaultRole"]' >/dev/null
+  -d '["rutauth-realm","NexusAuthenticatingRealm"]' >/dev/null
 
 podman exec exarep-nexus curl -sf -u "${AUTH}" -X PUT \
   -H "Content-Type: application/json" \
@@ -95,54 +95,84 @@ else
     -d "${ROLE_JSON}" >/dev/null
 fi
 
-# Ensure SSO user records exist for username and email identity forms.
-SSO_USER_IDS=("${IDP_USERNAME}")
-if [[ "${IDP_EMAIL}" != "${IDP_USERNAME}" ]]; then
-  SSO_USER_IDS+=("${IDP_EMAIL}")
+
+{% if nexus_accept_eula | bool %}
+# Accept the Community Edition EULA (nexus_accept_eula), echoing back the disclaimer
+# Nexus returns. Until it is accepted, Nexus refuses all component downloads.
+podman exec exarep-nexus curl -sf -u "${AUTH}" "http://localhost:8081/service/rest/v1/system/eula" \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0) if d.get("accepted") else print(json.dumps({"accepted": True, "disclaimer": d["disclaimer"]}))' \
+  | { read -r BODY || true; if [[ -n "${BODY:-}" ]]; then printf '%s' "${BODY}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+      -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/system/eula" -d @- >/dev/null; fi; }
+{% endif %}
+
+# Read-only role for pipelines and developers.
+READ_ROLE_JSON='{"id":"exarep-read","name":"exarep-read","description":"Read and browse all repositories","privileges":["nx-repository-view-*-*-browse","nx-repository-view-*-*-read"],"roles":[]}'
+READ_ROLE_CODE="$(podman exec exarep-nexus curl -s -o /dev/null -w '%{http_code}' -u "${AUTH}" \
+  "http://localhost:8081/service/rest/v1/security/roles/exarep-read" || true)"
+if [[ "${READ_ROLE_CODE}" == "200" ]]; then
+  printf '%s' "${READ_ROLE_JSON}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X PUT \
+    -H "Content-Type: application/json" \
+    "http://localhost:8081/service/rest/v1/security/roles/exarep-read" -d @- >/dev/null
+else
+  printf '%s' "${READ_ROLE_JSON}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+    -H "Content-Type: application/json" \
+    "http://localhost:8081/service/rest/v1/security/roles" -d @- >/dev/null
 fi
 
-for USER_ID in "${SSO_USER_IDS[@]}"; do
-  CODE="$(podman exec exarep-nexus curl -s -o /dev/null -w '%{http_code}' -u "${AUTH}" \
-    "http://localhost:8081/service/rest/v1/security/users/${USER_ID}" || true)"
-  if [[ "${CODE}" == "200" ]]; then
-    UPDATE_BODY="$(python3 - <<PY
-import json
+# Create or update a Nexus user record. Rut Auth only admits identities that have one.
+# Args: user_id first_name last_name email roles_csv
+upsert_nexus_user() {
+  local body
+  body="$(python3 - "$@" "${SSO_USER_PASSWORD}" <<'PY'
+import json, sys
+user_id, first, last, email, roles, password = sys.argv[1:7]
 print(json.dumps({
-  "userId": """${USER_ID}""",
-  "firstName": """${IDP_FIRST_NAME}""",
-  "lastName": """${IDP_LAST_NAME}""",
-  "emailAddress": """${IDP_EMAIL}""",
+  "userId": user_id,
+  "firstName": first,
+  "lastName": last,
+  "emailAddress": email,
+  "password": password,
   "source": "default",
   "status": "active",
-  "roles": ["exarep-admin"],
+  "roles": [r for r in roles.split(",") if r],
 }))
 PY
 )"
-    podman exec exarep-nexus curl -sf -u "${AUTH}" -X PUT \
-      -H "Content-Type: application/json" \
-      "http://localhost:8081/service/rest/v1/security/users/${USER_ID}" \
-      -d "${UPDATE_BODY}" >/dev/null || true
-  else
-    BODY="$(python3 - <<PY
-import json
-print(json.dumps({
-  "userId": """${USER_ID}""",
-  "firstName": """${IDP_FIRST_NAME}""",
-  "lastName": """${IDP_LAST_NAME}""",
-  "emailAddress": """${IDP_EMAIL}""",
-  "password": """${SSO_USER_PASSWORD}""",
-  "source": "default",
-  "status": "active",
-  "roles": ["exarep-admin"],
-}))
-PY
-)"
-    podman exec exarep-nexus curl -sf -u "${AUTH}" -X POST \
-      -H "Content-Type: application/json" \
+  # Nexus has no GET by user ID; ?userId= is a prefix filter, so match exactly.
+  if podman exec exarep-nexus curl -sf -u "${AUTH}" -G \
+      --data-urlencode "userId=$1" --data-urlencode "source=default" \
       "http://localhost:8081/service/rest/v1/security/users" \
-      -d "${BODY}" >/dev/null || true
+      | python3 -c 'import json,sys; sys.exit(0 if any(u["userId"] == sys.argv[1] for u in json.load(sys.stdin)) else 1)' "$1"; then
+    # PUT does not accept a password field.
+    printf '%s' "${body}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("password"); print(json.dumps(d))' \
+      | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X PUT \
+        -H "Content-Type: application/json" \
+        "http://localhost:8081/service/rest/v1/security/users/$1" -d @- >/dev/null
+  else
+    printf '%s' "${body}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+      -H "Content-Type: application/json" \
+      "http://localhost:8081/service/rest/v1/security/users" -d @- >/dev/null
   fi
-done
+}
+
+# SSO administrator, for both username and email identity forms.
+upsert_nexus_user "${IDP_USERNAME}" "${IDP_FIRST_NAME}" "${IDP_LAST_NAME}" "${IDP_EMAIL}" exarep-admin
+if [[ "${IDP_EMAIL}" != "${IDP_USERNAME}" ]]; then
+  upsert_nexus_user "${IDP_EMAIL}" "${IDP_FIRST_NAME}" "${IDP_LAST_NAME}" "${IDP_EMAIL}" exarep-admin
+fi
+
+upsert_nexus_user {{ ('service-account-' ~ artifacts_pipeline_client_id) | quote }} Pipeline 'Service Account' {{ (artifacts_pipeline_client_id ~ '@' ~ domain_name) | quote }} exarep-read
+
+# Realm users from realm.<realm>.users in local_vars.yaml. Nexus roles come from
+# the user's access groups (access_groups in group_vars); users with no roles get
+# no Nexus record, so Nexus refuses them.
+{% set nexus_roles_by_group = dict(access_groups | map(attribute='name') | zip(access_groups | map(attribute='nexus_roles'))) %}
+{% for user in ((realm | default({}))[keycloak_realm].users | default([]) if keycloak_realm in (realm | default({})) else []) %}
+{% set user_roles = (user.groups | default([])) | map('extract', nexus_roles_by_group) | flatten | unique | list %}
+{% if user_roles %}
+upsert_nexus_user {{ user.username | quote }} {{ user.first_name | quote }} {{ user.last_name | quote }} {{ (user.email | default(user.username ~ '@' ~ domain_name)) | quote }} {{ user_roles | join(',') | quote }}
+{% endif %}
+{% endfor %}
 
 # Artifact repositories: Red Hat Lightwell proxies only, grouped per format.
 repo_body() {
@@ -214,7 +244,6 @@ import org.sonatype.nexus.security.realm.RealmManager
 
 def realmManager = container.lookup(RealmManager.class.name)
 realmManager.enableRealm("rutauth-realm")
-realmManager.enableRealm("DefaultRole")
 
 def capabilityRegistry = container.lookup(org.sonatype.nexus.capability.CapabilityRegistry.class.name)
 
@@ -234,14 +263,13 @@ def roleType = CapabilityType.capabilityType("defaultrole")
 def roleExisting = capabilityRegistry.all.find { CapabilityReference ref ->
   ref.context().descriptor().type() == roleType
 }
-def roleNotes = "Exarep default role for SSO users (no password change)"
-def roleProps = ["role": "exarep-admin"]
+// Roles come from each user's Nexus record. A default role would grant
+// exarep-admin to every identity, including the read-only pipeline account.
 if (roleExisting) {
-  capabilityRegistry.update(roleExisting.context().id(), true, roleNotes, roleProps)
-  return "UPDATED:rutauth+defaultrole:exarep-admin"
+  capabilityRegistry.remove(roleExisting.context().id())
+  return "UPDATED:rutauth:defaultrole-removed"
 }
-capabilityRegistry.add(roleType, true, roleNotes, roleProps)
-return "ADDED:rutauth+defaultrole:exarep-admin"
+return "UPDATED:rutauth"
 '''
 print(json.dumps({"name": "exarep-nexus-sso", "type": "groovy", "content": content}))
 PY

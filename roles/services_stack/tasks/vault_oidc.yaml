@@ -1,0 +1,228 @@
+---
+# Vault sign-in through Keycloak: OIDC auth method, KV v2 store, access policies,
+# and one external group per access group, matched to the Keycloak groups claim.
+# Uses the root token saved in .vault-init.json.
+
+- name: Check for Vault initialization credentials
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/../.vault-init.json"
+  register: vault_init_file
+
+- name: Require Vault initialization credentials
+  ansible.builtin.assert:
+    that: vault_init_file.stat.exists
+    fail_msg: .vault-init.json is missing. It is written when the playbook first initializes Vault.
+    quiet: true
+
+- name: Set Vault API facts
+  ansible.builtin.set_fact:
+    vault_api: "https://{{ vault_hostname }}/v1"
+    vault_headers:
+      X-Vault-Token: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../.vault-init.json') | from_json).root_token }}"
+    vault_oidc_redirect_uris:
+      - "https://{{ vault_hostname }}/ui/vault/auth/oidc/oidc/callback"
+      - "http://localhost:8250/oidc/callback"
+  no_log: true
+
+- name: Read Vault auth methods
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/auth"
+    headers: "{{ vault_headers }}"
+    status_code: [200]
+  register: vault_auth_methods
+  no_log: true
+
+- name: Enable the Vault OIDC auth method
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/auth/oidc"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      type: oidc
+      description: "Keycloak {{ keycloak_realm }} realm"
+    status_code: [204]
+  when: "'oidc/' not in vault_auth_methods.json.data"
+  changed_when: true
+  no_log: true
+
+- name: Read Vault secrets engines
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/mounts"
+    headers: "{{ vault_headers }}"
+    status_code: [200]
+  register: vault_mounts
+  no_log: true
+
+- name: Enable the KV v2 secrets engine
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/mounts/{{ vault_kv_mount }}"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      type: kv
+      options:
+        version: "2"
+      description: Exarep secrets
+    status_code: [204]
+  when: (vault_kv_mount ~ '/') not in vault_mounts.json.data
+  changed_when: true
+  no_log: true
+
+- name: Write Vault access policies
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/policies/acl/{{ item.name }}"
+    method: PUT
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      policy: "{{ item.policy }}"
+    status_code: [204]
+  loop:
+    - name: exarep-dev-rw
+      policy: |
+        # Read and write development secrets; browse the store in the UI.
+        path "{{ vault_kv_mount }}/data/dev/*" {
+          capabilities = ["create", "read", "update", "delete", "list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/dev/*" {
+          capabilities = ["read", "delete", "list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/" {
+          capabilities = ["list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/dev/" {
+          capabilities = ["list"]
+        }
+    - name: exarep-prod-read
+      policy: |
+        # Read production secrets.
+        path "{{ vault_kv_mount }}/data/prod/*" {
+          capabilities = ["read", "list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/prod/*" {
+          capabilities = ["read", "list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/" {
+          capabilities = ["list"]
+        }
+        path "{{ vault_kv_mount }}/metadata/prod/" {
+          capabilities = ["list"]
+        }
+    - name: exarep-secrets-admin
+      policy: |
+        # Read and write everything in the secrets store.
+        path "{{ vault_kv_mount }}/*" {
+          capabilities = ["create", "read", "update", "delete", "list"]
+        }
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+  no_log: true
+
+- name: Remove the earlier single exarep-developer policy
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/policies/acl/exarep-developer"
+    method: DELETE
+    headers: "{{ vault_headers }}"
+    status_code: [204]
+  changed_when: false
+  no_log: true
+
+- name: Configure the OIDC auth method for Keycloak
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/auth/oidc/config"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      oidc_discovery_url: "https://{{ idp_hostname }}/realms/{{ keycloak_realm }}"
+      oidc_client_id: "{{ vault_oidc_client_id }}"
+      oidc_client_secret: "{{ vault_oidc_client_secret }}"
+      oidc_discovery_ca_pem: "{{ vault_oidc_discovery_ca_pem | default(omit) }}"
+      default_role: developer
+    status_code: [204]
+  changed_when: false
+  no_log: true
+
+- name: Configure the developer OIDC role
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/auth/oidc/role/developer"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      role_type: oidc
+      user_claim: preferred_username
+      groups_claim: groups
+      bound_audiences:
+        - "{{ vault_oidc_client_id }}"
+      allowed_redirect_uris: "{{ vault_oidc_redirect_uris }}"
+      oidc_scopes:
+        - openid
+        - profile
+        - email
+      # Group policies come from external groups below; the role grants only default.
+      token_policies:
+        - default
+      token_ttl: "{{ vault_oidc_token_ttl }}"
+    status_code: [204]
+  changed_when: false
+  no_log: true
+
+- name: Read the OIDC auth method accessor
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/sys/auth"
+    headers: "{{ vault_headers }}"
+    status_code: [200]
+  register: vault_auth_after
+  no_log: true
+
+- name: Create or update external groups for access groups
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/identity/group/name/{{ item.name }}"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      type: external
+      policies: "{{ item.vault_policies }}"
+      metadata:
+        source: "keycloak {{ keycloak_realm }} realm"
+    status_code: [200, 204]
+  loop: "{{ access_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+  no_log: true
+
+- name: Read external groups
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/identity/group/name/{{ item.name }}"
+    headers: "{{ vault_headers }}"
+    status_code: [200]
+  loop: "{{ access_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: vault_external_groups
+  no_log: true
+
+- name: Link external groups to Keycloak group names
+  ansible.builtin.uri:
+    url: "{{ vault_api }}/identity/group-alias"
+    method: POST
+    headers: "{{ vault_headers }}"
+    body_format: json
+    body:
+      name: "{{ item.item.name }}"
+      mount_accessor: "{{ vault_auth_after.json.data['oidc/'].accessor }}"
+      canonical_id: "{{ item.json.data.id }}"
+    status_code: [200, 204]
+  loop: "{{ vault_external_groups.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not (item.json.data.alias | default({})).get('name')
+  changed_when: true
+  no_log: true
+

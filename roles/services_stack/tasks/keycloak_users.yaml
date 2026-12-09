@@ -1,0 +1,187 @@
+---
+# Example users from realm.<realm>.users in local_vars.yaml. Runs after
+# keycloak_clients.yaml, which sets keycloak_admin_api and keycloak_admin_headers.
+# local_vars.yaml is the source of truth: profiles and passwords are reset each run.
+
+- name: Set example users for the realm
+  ansible.builtin.set_fact:
+    keycloak_example_users: "{{ (realm | default({}))[keycloak_realm].users | default([]) if keycloak_realm in (realm | default({})) else [] }}"
+  no_log: true
+
+- name: Look up example users
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users?username={{ item.username | urlencode }}&exact=true"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_example_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  register: keycloak_user_lookup
+  no_log: true
+
+- name: Create example users
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body:
+      username: "{{ item.item.username }}"
+      firstName: "{{ item.item.first_name }}"
+      lastName: "{{ item.item.last_name }}"
+      email: "{{ item.item.email | default(item.item.username ~ '@' ~ domain_name) }}"
+      emailVerified: true
+      enabled: true
+    status_code: [201]
+  loop: "{{ keycloak_user_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+  when: item.json | length == 0
+  changed_when: true
+  no_log: true
+
+- name: Read example user IDs
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users?username={{ item.username | urlencode }}&exact=true"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_example_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+  register: keycloak_user_ids
+  no_log: true
+
+- name: Update example user profiles
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.json[0].id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: >-
+      {{ item.json[0] | combine({
+           'firstName': item.item.first_name,
+           'lastName': item.item.last_name,
+           'email': item.item.email | default(item.item.username ~ '@' ~ domain_name),
+           'emailVerified': true,
+           'enabled': true}) }}
+    status_code: [204]
+  loop: "{{ keycloak_user_ids.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+  changed_when: false
+  no_log: true
+
+- name: Set example user passwords
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.json[0].id }}/reset-password"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body:
+      type: password
+      value: "{{ item.item.password }}"
+      temporary: false
+    status_code: [204]
+  loop: "{{ keycloak_user_ids.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+  changed_when: false
+  no_log: true
+
+# Access groups (access_groups in group_vars) and memberships (users[].groups).
+# Membership in managed groups is exact: users are removed from managed groups
+# that are no longer listed for them.
+- name: Set access group names
+  ansible.builtin.set_fact:
+    access_group_names: "{{ access_groups | map(attribute='name') | list }}"
+
+- name: Require user groups to be defined in access_groups
+  ansible.builtin.assert:
+    that: (item.groups | default([])) | difference(access_group_names) | length == 0
+    fail_msg: "User {{ item.username }} lists groups not in access_groups: {{ (item.groups | default([])) | difference(access_group_names) }}"
+    quiet: true
+  loop: "{{ keycloak_example_users }}"
+  loop_control:
+    label: "{{ item.username }}"
+
+- name: Look up access groups
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/groups?search={{ item | urlencode }}&exact=true"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ access_group_names }}"
+  register: keycloak_group_lookup
+  no_log: true
+
+- name: Create access groups
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/groups"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body:
+      name: "{{ item.item }}"
+    status_code: [201]
+  loop: "{{ keycloak_group_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.json | selectattr('name', 'equalto', item.item) | list | length == 0
+  changed_when: true
+  no_log: true
+
+- name: Read access group IDs
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/groups?search={{ item | urlencode }}&exact=true"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ access_group_names }}"
+  register: keycloak_group_ids
+  no_log: true
+
+- name: Map access group names to IDs
+  ansible.builtin.set_fact:
+    keycloak_group_id_by_name: >-
+      {{ keycloak_group_id_by_name | default({})
+         | combine({item.item: (item.json | selectattr('name', 'equalto', item.item) | first).id}) }}
+  loop: "{{ keycloak_group_ids.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Read current group memberships of example users
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.json[0].id }}/groups"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ keycloak_user_ids.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+  register: keycloak_user_groups
+  no_log: true
+
+- name: Add example users to their access groups
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.0.item.json[0].id }}/groups/{{ keycloak_group_id_by_name[item.1] }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [204]
+  loop: "{{ keycloak_user_groups.results | subelements('item.item.groups', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.item.item.username }} -> {{ item.1 }}"
+  when: item.1 not in (item.0.json | map(attribute='name') | list)
+  changed_when: true
+  no_log: true
+
+- name: Remove example users from access groups no longer listed for them
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.0.item.json[0].id }}/groups/{{ item.1.id }}"
+    method: DELETE
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [204]
+  loop: "{{ keycloak_user_groups.results | subelements('json') }}"
+  loop_control:
+    label: "{{ item.0.item.item.username }} -x {{ item.1.name }}"
+  when:
+    - item.1.name in access_group_names
+    - item.1.name not in (item.0.item.item.groups | default([]))
+  changed_when: true
+  no_log: true

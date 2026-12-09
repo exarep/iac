@@ -31,7 +31,25 @@ caddy_image: docker.io/library/caddy:2.10
 vault_image: docker.io/hashicorp/vault:1.19
 oauth2_proxy_image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
 oauth2_proxy_client_id: nexus
+
+# Command-line and pipeline access to artifacts.exarep.com. Both clients issue
+# Keycloak access tokens with the nexus audience, which oauth2-proxy accepts
+# as bearer tokens or as the password in HTTP Basic auth.
+# artifacts_pipeline_client_secret goes in local_vars.yaml.
+artifacts_cli_client_id: artifacts-cli
+artifacts_cli_token_lifespan_seconds: 28800
+artifacts_pipeline_client_id: artifacts-pipeline
 vault_kms_key_alias: exarep-vault-unseal
+
+# Vault sign-in through Keycloak (OIDC auth method). vault_oidc_client_secret
+# goes in local_vars.yaml. Access comes from access_groups below.
+vault_oidc_client_id: vault
+vault_oidc_token_ttl: 8h
+vault_kv_mount: secret
+
+# Nexus Community Edition serves no components until its EULA is accepted
+# (https://links.sonatype.com/products/nxrm/ce-eula). Exarep accepts it.
+nexus_accept_eula: true
 
 # Artifact repositories. Nexus proxies Red Hat Lightwell only; there are no
 # public upstreams. Each Nexus group lists its members in this order:
@@ -54,6 +72,16 @@ lightwell_repositories:
   - name: lightwell-javascript-validated
     format: npm
     url: https://packages.redhat.com/lightwell/javascript/validated/
+# Stable client-facing paths on artifacts.exarep.com, mapped to the provider's
+# repository paths by Caddy. Developers and pipelines use only the stable
+# paths, so switching providers changes only upstream_path.
+artifact_routes:
+  - path: /maven
+    upstream_path: /repository/exarep-maven
+  - path: /pypi
+    upstream_path: /repository/exarep-pypi
+  - path: /npm
+    upstream_path: /repository/exarep-npm
 artifact_groups:
   - name: exarep-maven
     format: maven
@@ -61,6 +89,26 @@ artifact_groups:
     format: pypi
   - name: exarep-npm
     format: npm
+
+# Access groups. Keycloak groups of the same name are created in the realm and
+# sent in the groups token claim. Each system maps groups, not users:
+#   nexus_roles     Nexus roles for group members
+#   vault_policies  policies on the matching Vault external group
+# Vault policies: exarep-dev-rw (read/write secret/dev), exarep-prod-read
+# (read secret/prod), exarep-secrets-admin (read/write all of secret/).
+access_groups:
+  - name: developers
+    nexus_roles: [exarep-read]
+    vault_policies: [exarep-dev-rw]
+  - name: ops
+    nexus_roles: [exarep-read]
+    vault_policies: [exarep-dev-rw, exarep-prod-read]
+  - name: platform-engineers
+    nexus_roles: [exarep-admin]
+    vault_policies: [exarep-secrets-admin]
+  - name: leadership
+    nexus_roles: [exarep-read]
+    vault_policies: []
 
 # SSO user profile defaults (override in local_vars.yaml as needed)
 idp_email: "{{ idp_username }}@{{ domain_name }}"

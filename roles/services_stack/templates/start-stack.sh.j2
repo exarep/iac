@@ -78,9 +78,11 @@ for _ in $(seq 1 90); do
   sleep 5
 done
 
-# Vault
-ensure_running exarep-vault \
+# Vault (recreated each run so argument changes apply; it auto-unseals with KMS).
+# --add-host lets Vault reach Keycloak on this host for OIDC sign-in.
+force_running exarep-vault \
   --cap-add IPC_LOCK \
+  --add-host={{ idp_hostname }}:host-gateway \
   -v /opt/exarep/vault/config:/vault/config:Z \
   -v /opt/exarep/vault/data:/vault/file:Z \
   -v /opt/exarep/vault/logs:/vault/logs:Z \
@@ -116,6 +118,8 @@ force_running exarep-oauth2-proxy \
   --skip-provider-button=true \
   --code-challenge-method=S256 \
   --reverse-proxy=true \
-  --prefer-email-to-user=false
+  --prefer-email-to-user=false \
+  --skip-jwt-bearer-tokens=true \
+  --api-route='^/repository/'
 
 podman ps --format 'table {% raw %}{{.Names}}\t{{.Status}}{% endraw %}'
