@@ -130,3 +130,7 @@
   loop_control:
     label: "{{ item.uid }}"
   no_log: true
+
+- name: Use a Let's Encrypt certificate for the IdM web UI
+  ansible.builtin.include_tasks: letsencrypt.yaml
+  when: directory_letsencrypt | bool

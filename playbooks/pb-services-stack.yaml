@@ -84,10 +84,22 @@
   hosts: directory_hosts
   gather_facts: false
   tasks:
-    - name: Read /etc/ipa/ca.crt
-      ansible.builtin.slurp:
-        src: /etc/ipa/ca.crt
-      register: idm_ca_slurp
+    # /etc/ipa/ca.crt also holds CAs that IdM trusts, such as Let's Encrypt;
+    # Keycloak and Nexus need only the IdM CA, which issues the LDAPS certificate.
+    - name: Read the IdM CA from /etc/ipa/ca.crt
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
+          awk -v dir="${work}" '/BEGIN CERTIFICATE/{n++} {print > (dir "/" n ".pem")}' /etc/ipa/ca.crt
+          for cert in "${work}"/*.pem; do
+            if [[ "$(openssl x509 -in "${cert}" -noout -subject -nameopt RFC2253)" == "subject=CN=Certificate Authority,O={{ idm_realm }}" ]]; then
+              cat "${cert}"; exit 0
+            fi
+          done
+          exit 1
+      register: idm_ca_cert
+      changed_when: false
 
 - name: Wait for SSH on services host
   hosts: services_hosts
@@ -104,6 +116,6 @@
     - "{{ playbook_dir }}/../local_vars.yaml"
   vars:
     directory_host_private_ip: "{{ hostvars['localhost'].directory_host_info.instances[0].private_ip_address }}"
-    idm_ca_pem: "{{ hostvars[directory_hostname].idm_ca_slurp.content | b64decode }}"
+    idm_ca_pem: "{{ hostvars[directory_hostname].idm_ca_cert.stdout }}\n"
   roles:
     - role: services_stack

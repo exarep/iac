@@ -3,6 +3,9 @@
 # Do not commit local_vars.yaml.
 
 cloudflare_api_token: "replace-me"
+# Optional: a separate token limited to DNS edits on exarep.com, used by certbot
+# on the directory host. Defaults to cloudflare_api_token.
+# certbot_cloudflare_api_token: "replace-me"
 keycloak_admin_user: admin
 keycloak_admin_password: "generate-a-strong-password"
 keycloak_db_password: "generate-a-strong-password"

@@ -89,8 +89,22 @@ Red Hat IdM is the user directory. It runs on its own RHEL 9 instance in the ser
 - `pb-directory-host.yaml` creates the instance, its security group, an Elastic IP, and the Route53 and Cloudflare records.
 - `pb-directory.yaml` installs IdM with [ansible-freeipa](https://github.com/freeipa/ansible-freeipa), then creates the access groups, the users in `idm_users`, and two read-only LDAP bind accounts (`uid=keycloak` and `uid=nexus` under `cn=sysaccounts,cn=etc`).
 - Route53 and Cloudflare stay authoritative for DNS, so IdM runs without integrated DNS. `/etc/hosts` maps `directory.exarep.com` to the private address.
-- The web UI uses a certificate from the IdM CA, so browsers warn until you trust `https://directory.exarep.com/ipa/config/ca.crt`. Sign in as `admin` with `idm_admin_password`.
+- The web UI has a Let's Encrypt certificate. Sign in as `admin` with `idm_admin_password`.
+- LDAPS keeps the IdM CA certificate; Keycloak and Nexus trust the IdM CA, which `pb-services-stack.yaml` reads from `/etc/ipa/ca.crt` on the directory host.
 - IdM expires passwords an administrator sets. Managed passwords instead expire `idm_user_password_valid_days` (89) days after each run, inside the 90-day IdM policy.
+
+#### Let's Encrypt certificate for the IdM web UI
+
+With `directory_letsencrypt: true`, `pb-directory.yaml`:
+
+1. installs certbot with the Cloudflare DNS plugin in `/opt/certbot`, so port 80 stays closed
+2. requests a certificate for `directory.exarep.com` with a DNS-01 challenge
+3. runs `/usr/local/sbin/exarep-ipa-letsencrypt`, which trusts the Let's Encrypt chain in IdM (`ipa-cacert-manage`), installs the certificate with `ipa-server-certinstall -w`, and restarts `httpd`
+4. enables `certbot-renew.timer`, which runs `certbot renew` twice a day; the same script runs as the deploy hook after each renewal
+
+certbot uses `cloudflare_api_token`, or `certbot_cloudflare_api_token` when set (a token limited to DNS edits on `exarep.com` is better). The renewal hook needs the Directory Manager password, so the playbook stores it in `/root/.secrets/ipa-dm-password` (root only, mode 600). Set `letsencrypt_staging: true` to test against the Let's Encrypt staging environment.
+
+#### Keycloak and Nexus
 
 Keycloak federates IdM read-only over LDAPS (`idm` user federation provider, vendor Red Hat Directory Server). Only the access groups reach tokens; IdM system groups such as `ipausers` and the IdM `admin` account stay out. Keycloak trusts the IdM CA through `KC_TRUSTSTORE_PATHS`, and both Keycloak and Nexus reach IdM on its private address.
 

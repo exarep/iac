@@ -46,6 +46,14 @@ idm_user_password_valid_days: 89
 # to roles of the same name). false falls back to a local Nexus record per user.
 nexus_roles_from_ldap: true
 
+# Let's Encrypt certificate for the IdM web UI (directory.exarep.com), issued
+# with a Cloudflare DNS-01 challenge. certbot uses cloudflare_api_token unless
+# certbot_cloudflare_api_token (a token limited to DNS edits) is set in local_vars.yaml.
+# LDAPS keeps the IdM CA certificate.
+directory_letsencrypt: true
+letsencrypt_staging: false
+letsencrypt_dns_propagation_seconds: 30
+
 # Keycloak / Nexus stack
 keycloak_realm: exarep
 keycloak_image: quay.io/keycloak/keycloak:26.3

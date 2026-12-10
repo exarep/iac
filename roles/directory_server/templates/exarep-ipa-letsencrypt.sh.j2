@@ -1,0 +1,49 @@
+#!/bin/bash
+# Install the Let's Encrypt certificate for {{ directory_hostname }} in the IdM
+# web server. Run by Ansible and by certbot after each renewal (deploy hook).
+# Trusts the issuing chain in IdM first, because IdM only accepts server
+# certificates whose chain it trusts. Prints CHANGED when it installs a certificate.
+set -euo pipefail
+
+LIVE=/etc/letsencrypt/live/{{ directory_hostname }}
+HTTPD_CERT=/var/lib/ipa/certs/httpd.crt
+DM_PASSWORD_FILE=/root/.secrets/ipa-dm-password
+
+fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null || true; }
+
+if [[ "$(fingerprint "${LIVE}/cert.pem")" == "$(fingerprint "${HTTPD_CERT}")" && "${1:-}" != "--force" ]]; then
+  exit 0
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+
+# Intermediates from chain.pem, then the root from the last intermediate's issuer URL.
+awk -v dir="${WORK}" '/BEGIN CERTIFICATE/{n++} {print > (dir "/ca-" n ".pem")}' "${LIVE}/chain.pem"
+LAST="$(ls "${WORK}"/ca-*.pem | sort -V | tail -1)"
+ROOT_URL="$(openssl x509 -in "${LAST}" -noout -ext authorityInfoAccess | sed -n 's/.*CA Issuers - URI://p' | head -1)"
+if [[ -n "${ROOT_URL}" ]]; then
+  curl -fsS "${ROOT_URL}" -o "${WORK}/root.der"
+  openssl x509 -inform der -in "${WORK}/root.der" -out "${WORK}/ca-0.pem" 2>/dev/null \
+    || openssl x509 -in "${WORK}/root.der" -out "${WORK}/ca-0.pem"
+fi
+
+INSTALLED_CAS="$(ipa-cacert-manage list)"
+ADDED=0
+# Install from the root down: each certificate's issuer must already be trusted.
+# ca-0 is the root; chain.pem lists the leaf's issuer first, so reverse the rest.
+for CA in "${WORK}/ca-0.pem" $(ls "${WORK}"/ca-*.pem | grep -v '/ca-0.pem$' | sort -rV); do
+  [[ -f "${CA}" ]] || continue
+  NICK="$(openssl x509 -in "${CA}" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= *//p')"
+  if ! grep -qxF "${NICK}" <<< "${INSTALLED_CAS}"; then
+    ipa-cacert-manage install -n "${NICK}" -t C,, "${CA}"
+    ADDED=1
+  fi
+done
+if [[ "${ADDED}" == "1" ]]; then
+  ipa-certupdate
+fi
+
+ipa-server-certinstall -w --pin='' -p "$(cat "${DM_PASSWORD_FILE}")" "${LIVE}/fullchain.pem" "${LIVE}/privkey.pem"
+systemctl restart httpd
+echo CHANGED

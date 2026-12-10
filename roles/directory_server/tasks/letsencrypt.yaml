@@ -1,0 +1,113 @@
+---
+# Let's Encrypt certificate for the IdM web UI, issued with a Cloudflare DNS-01
+# challenge (port 80 stays closed) and renewed by a systemd timer. LDAPS keeps
+# the IdM CA certificate; only the services host uses it.
+
+- name: Install certbot prerequisites
+  ansible.builtin.dnf:
+    name:
+      - python3-pip
+    state: present
+
+- name: Install certbot with the Cloudflare DNS plugin
+  ansible.builtin.pip:
+    name:
+      - certbot
+      - certbot-dns-cloudflare
+    virtualenv: /opt/certbot
+    virtualenv_command: python3 -m venv
+    state: present
+
+- name: Ensure the root secrets directory exists
+  ansible.builtin.file:
+    path: /root/.secrets
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the Cloudflare credentials for certbot
+  ansible.builtin.copy:
+    dest: /root/.secrets/cloudflare.ini
+    content: "dns_cloudflare_api_token = {{ certbot_cloudflare_api_token | default(cloudflare_api_token) }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# The IdM certificate tool needs the Directory Manager password at each renewal.
+- name: Write the Directory Manager password for certificate renewal
+  ansible.builtin.copy:
+    dest: /root/.secrets/ipa-dm-password
+    content: "{{ idm_directory_manager_password }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Deploy the IdM certificate install script
+  ansible.builtin.template:
+    src: exarep-ipa-letsencrypt.sh.j2
+    dest: /usr/local/sbin/exarep-ipa-letsencrypt
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Request the Let's Encrypt certificate
+  ansible.builtin.command:
+    cmd: >-
+      /opt/certbot/bin/certbot certonly --non-interactive --agree-tos
+      --register-unsafely-without-email
+      --key-type rsa
+      --dns-cloudflare
+      --dns-cloudflare-credentials /root/.secrets/cloudflare.ini
+      --dns-cloudflare-propagation-seconds {{ letsencrypt_dns_propagation_seconds }}
+      --deploy-hook /usr/local/sbin/exarep-ipa-letsencrypt
+      {{ '--staging' if letsencrypt_staging | bool else '' }}
+      -d {{ directory_hostname }}
+    creates: "/etc/letsencrypt/live/{{ directory_hostname }}/fullchain.pem"
+
+# Covers a certificate issued before the hook existed or a rebuilt web server.
+- name: Install the certificate in the IdM web server
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/exarep-ipa-letsencrypt
+  register: directory_cert_install
+  changed_when: "'CHANGED' in directory_cert_install.stdout"
+
+- name: Deploy the certbot renewal service and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: certbot-renew.service
+      content: |
+        [Unit]
+        Description=Renew Let's Encrypt certificates
+        After=network-online.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/opt/certbot/bin/certbot renew --quiet
+    - name: certbot-renew.timer
+      content: |
+        [Unit]
+        Description=Renew Let's Encrypt certificates twice a day
+
+        [Timer]
+        OnCalendar=*-*-* 03,15:00:00
+        RandomizedDelaySec=1h
+        Persistent=true
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+  register: certbot_units
+
+- name: Enable the certbot renewal timer
+  ansible.builtin.systemd_service:
+    name: certbot-renew.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ certbot_units is changed }}"
