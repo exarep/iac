@@ -4,7 +4,7 @@
 - All playbooks will have access to an AWS environment based on the `aws configure` run. 
 - The domains live in Cloudflare. DNS should be managed in the AWS environment with the Cloudflare DNS simply forwarding to the Route53 DNS. 
 - Everything should be tied to SSO using the Identity Provider (IDP). 
-- Use Red Hat Lightwell for everything it covers. For now, the artifact repository proxies Lightwell repositories only, with no public upstreams such as Maven Central, PyPI, or npmjs.
+- Use Red Hat Lightwell for everything it covers. Maven falls back to the Red Hat Maven repository and then Maven Central for what Lightwell lacks (plugins, parent POMs, the Red Hat build of Quarkus). PyPI and npm use Lightwell only.
 
 ## Domains
 
@@ -25,7 +25,7 @@ There is a single EC2 instance that hosts Exarep's "existing" services. These ar
   * Realms: exarep
 * Artifact Repository - Sonatype Nexus Repository - https://artifacts.exarep.com
   * SSO through exarep realm
-  * Proxies Red Hat Lightwell only (Maven, PyPI, npm)
+  * Proxies Red Hat Lightwell first (Maven, PyPI, npm); Maven falls back to Red Hat GA, then Maven Central
 * Secrets Management - HashiCorp Vault - https://secrets.exarep.com
   * Auto-unseal with AWS KMS
 * PKI with ACME Support - HashiCorp Vault - https://certificates.exarep.com (planned)

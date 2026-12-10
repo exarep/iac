@@ -174,7 +174,7 @@ upsert_nexus_user {{ user.username | quote }} {{ user.first_name | quote }} {{ u
 {% endif %}
 {% endfor %}
 
-# Artifact repositories: Red Hat Lightwell proxies only, grouped per format.
+# Artifact repositories: upstream proxies, grouped per format in list order.
 repo_body() {
   # Args: kind (proxy|group) format (maven|pypi|npm) name [remote_url|members_csv] [use_lightwell_auth]
   python3 - "$@" <<'PY'
@@ -228,11 +228,11 @@ for name in maven-public nuget-group maven-central nuget.org-proxy; do
     "http://localhost:8081/service/rest/v1/repositories/${name}" || true
 done
 
-{% for repo in lightwell_repositories %}
-upsert_repo proxy {{ repo.format }} {{ repo.name }} '{{ repo.url }}' auth
+{% for repo in upstream_repositories %}
+upsert_repo proxy {{ repo.format }} {{ repo.name }} '{{ repo.url }}'{{ ' auth' if repo.lightwell | default(false) else '' }}
 {% endfor %}
 {% for group in artifact_groups %}
-upsert_repo group {{ group.format }} {{ group.name }} '{{ lightwell_repositories | selectattr('format', 'equalto', group.format) | map(attribute='name') | join(',') }}'
+upsert_repo group {{ group.format }} {{ group.name }} '{{ upstream_repositories | selectattr('format', 'equalto', group.format) | map(attribute='name') | join(',') }}'
 {% endfor %}
 
 PAYLOAD="$(python3 - <<'PY'

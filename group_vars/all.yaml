@@ -51,27 +51,45 @@ vault_kv_mount: secret
 # (https://links.sonatype.com/products/nxrm/ce-eula). Exarep accepts it.
 nexus_accept_eula: true
 
-# Artifact repositories. Nexus proxies Red Hat Lightwell only; there are no
-# public upstreams. Each Nexus group lists its members in this order:
-# Lightwell remediated, then Lightwell validated.
-# lightwell_username and lightwell_token are required in local_vars.yaml.
+# Upstream repositories that Nexus proxies. Each Nexus group lists the members
+# of its format in the order below, and Nexus serves the first match:
+#   Maven: Lightwell remediated, Lightwell validated, Red Hat GA, Maven Central
+#   PyPI:  Lightwell remediated, Lightwell validated
+#   npm:   Lightwell validated
+# Red Hat GA and Maven Central fill what Lightwell lacks (plugins, parent POMs,
+# the Red Hat build of Quarkus). lightwell: true sends lightwell_username and
+# lightwell_token, which are required in local_vars.yaml.
 # PyPI proxy URLs omit the trailing /simple/; Nexus appends it.
-lightwell_repositories:
+# Do not name a repository maven-central; the playbook deletes that default.
+upstream_repositories:
   - name: lightwell-java-remediated
     format: maven
     url: https://packages.redhat.com/lightwell/java/remediated/
+    lightwell: true
   - name: lightwell-java-validated
     format: maven
     url: https://packages.redhat.com/lightwell/java/validated/
+    lightwell: true
   - name: lightwell-python-remediated
     format: pypi
     url: https://packages.redhat.com/lightwell/python/remediated/
+    lightwell: true
   - name: lightwell-python-validated
     format: pypi
     url: https://packages.redhat.com/lightwell/python/validated/
+    lightwell: true
   - name: lightwell-javascript-validated
     format: npm
     url: https://packages.redhat.com/lightwell/javascript/validated/
+    lightwell: true
+  - name: redhat-maven-ga
+    format: maven
+    url: https://maven.repository.redhat.com/ga/
+    lightwell: false
+  - name: central-maven
+    format: maven
+    url: https://repo1.maven.org/maven2/
+    lightwell: false
 # Stable client-facing paths on artifacts.exarep.com, mapped to the provider's
 # repository paths by Caddy. Developers and pipelines use only the stable
 # paths, so switching providers changes only upstream_path.

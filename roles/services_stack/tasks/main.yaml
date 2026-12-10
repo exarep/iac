@@ -83,7 +83,7 @@
     that:
       - lightwell_username | default('') | length > 0
       - lightwell_token | default('') | length > 0
-    fail_msg: Set lightwell_username and lightwell_token in local_vars.yaml. Nexus proxies Red Hat Lightwell only.
+    fail_msg: Set lightwell_username and lightwell_token in local_vars.yaml. Nexus proxies Red Hat Lightwell first for every format.
     quiet: true
 
 - name: Deploy Nexus configuration script

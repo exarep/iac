@@ -110,21 +110,23 @@ SSO users get the `exarep-admin` role (admin without Nexus self-service password
 
 ### Artifact repositories and Red Hat Lightwell
 
-Nexus proxies [Red Hat Lightwell](https://www.redhat.com/en/lightwell) only. There are no public upstreams such as Maven Central, PyPI, or npmjs. Each group checks Lightwell remediated first, then Lightwell validated:
+Nexus proxies [Red Hat Lightwell](https://www.redhat.com/en/lightwell) first for every format. Each group serves the first member that has the package:
 
-| Group          | Format | Members (in order)                                          | Client URL                                     |
-| :---           | :---   | :---                                                        | :---                                           |
-| `exarep-maven` | Maven  | `lightwell-java-remediated`, `lightwell-java-validated`     | `https://artifacts.exarep.com/maven/`          |
-| `exarep-pypi`  | PyPI   | `lightwell-python-remediated`, `lightwell-python-validated` | `https://artifacts.exarep.com/pypi/simple/`    |
-| `exarep-npm`   | npm    | `lightwell-javascript-validated`                            | `https://artifacts.exarep.com/npm/`            |
+| Group          | Format | Members (in order)                                                                          | Client URL                                  |
+| :---           | :---   | :---                                                                                        | :---                                        |
+| `exarep-maven` | Maven  | `lightwell-java-remediated`, `lightwell-java-validated`, `redhat-maven-ga`, `central-maven` | `https://artifacts.exarep.com/maven/`       |
+| `exarep-pypi`  | PyPI   | `lightwell-python-remediated`, `lightwell-python-validated`                                 | `https://artifacts.exarep.com/pypi/simple/` |
+| `exarep-npm`   | npm    | `lightwell-javascript-validated`                                                            | `https://artifacts.exarep.com/npm/`         |
 
-Repository URLs live in `lightwell_repositories` in `group_vars/all.yaml`.
+Lightwell alone cannot build a Maven project. It lacks the plugin versions Maven uses by default and many parent POMs; even Lightwell's own `commons-lang3` build declares `commons-parent:73`, which Lightwell does not serve. The Maven group therefore falls back to the [Red Hat Maven repository](https://maven.repository.redhat.com/ga/) (which carries the Red Hat build of Quarkus, `com.redhat.quarkus.platform`) and then Maven Central. Both are public and use no credentials. PyPI and npm use Lightwell only.
+
+Upstreams live in `upstream_repositories` in `group_vars/all.yaml`, in group order. `lightwell: true` sends the Lightwell credentials. Don't name a repository `maven-central`: the playbook deletes that first-boot default.
 
 `lightwell_username` and `lightwell_token` are required in `local_vars.yaml`; `pb-services-stack.yaml` fails early without them.
 
 Nexus Community Edition serves no components until its EULA is accepted. With `nexus_accept_eula: true` in `group_vars/all.yaml`, the playbook accepts the [Sonatype CE EULA](https://links.sonatype.com/products/nxrm/ce-eula) through the REST API.
 
-Lightwell does not cover every package. Anything it lacks returns `404`; for example, `maven-dependency-plugin` and Quarkus artifacts were missing when this was set up.
+For PyPI and npm, anything Lightwell lacks returns `404`. Nexus merges `maven-metadata.xml` across group members, so Maven version ranges and `LATEST` can pick a Central-only version; pin versions in builds.
 
 The playbook also deletes the public proxies Nexus creates on first boot (`maven-central`, `nuget.org-proxy`) and the default groups that contain them (`maven-public`, `nuget-group`).
 
