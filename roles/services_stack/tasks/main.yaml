@@ -1,4 +1,14 @@
 ---
+- name: Require the directory host
+  ansible.builtin.assert:
+    that:
+      - directory_host_private_ip | default('') | length > 0
+      - idm_ca_pem | default('') | length > 0
+      - idm_keycloak_bind_password | default('') | length > 0
+      - idm_nexus_bind_password | default('') | length > 0
+    fail_msg: Run pb-directory-host.yaml and pb-directory.yaml first, and set the idm_* passwords in local_vars.yaml.
+    quiet: true
+
 - name: Install Podman and container tools
   ansible.builtin.dnf:
     name:
@@ -51,6 +61,19 @@
   loop:
     - /opt/exarep/vault/data
     - /opt/exarep/vault/logs
+
+- name: Ensure certificate directory exists
+  ansible.builtin.file:
+    path: /opt/exarep/certs
+    state: directory
+    mode: "0755"
+
+# Keycloak and Nexus trust the IdM CA for LDAPS to directory.exarep.com.
+- name: Deploy the IdM CA certificate
+  ansible.builtin.copy:
+    dest: /opt/exarep/certs/idm-ca.crt
+    content: "{{ idm_ca_pem }}"
+    mode: "0644"
 
 - name: Deploy Caddyfile
   ansible.builtin.template:
@@ -175,9 +198,9 @@
       delegate_to: localhost
       become: false
 
-- name: Configure example users in the Keycloak realm
+- name: Federate users and access groups from Red Hat IdM
   ansible.builtin.include_tasks:
-    file: keycloak_users.yaml
+    file: keycloak_ldap.yaml
     apply:
       delegate_to: localhost
       become: false

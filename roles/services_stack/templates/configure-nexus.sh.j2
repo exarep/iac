@@ -59,7 +59,7 @@ fi
 podman exec exarep-nexus curl -sf -u "${AUTH}" -X PUT \
   -H "Content-Type: application/json" \
   "http://localhost:8081/service/rest/v1/security/realms/active" \
-  -d '["rutauth-realm","NexusAuthenticatingRealm"]' >/dev/null
+  -d '["rutauth-realm","NexusAuthenticatingRealm"{{ ',"LdapRealm"' if nexus_roles_from_ldap | bool else '' }}]' >/dev/null
 
 podman exec exarep-nexus curl -sf -u "${AUTH}" -X PUT \
   -H "Content-Type: application/json" \
@@ -163,16 +163,110 @@ fi
 
 upsert_nexus_user {{ ('service-account-' ~ artifacts_pipeline_client_id) | quote }} Pipeline 'Service Account' {{ (artifacts_pipeline_client_id ~ '@' ~ domain_name) | quote }} exarep-read
 
-# Realm users from realm.<realm>.users in local_vars.yaml. Nexus roles come from
-# the user's access groups (access_groups in group_vars); users with no roles get
-# no Nexus record, so Nexus refuses them.
+nexus_user_exists() {
+  # Nexus has no GET by user ID; ?userId= is a prefix filter, so match exactly.
+  podman exec exarep-nexus curl -sf -u "${AUTH}" -G \
+      --data-urlencode "userId=$1" --data-urlencode "source=default" \
+      "http://localhost:8081/service/rest/v1/security/users" \
+    | python3 -c 'import json,sys; sys.exit(0 if any(u["userId"] == sys.argv[1] for u in json.load(sys.stdin)) else 1)' "$1"
+}
+
+# Create or update a role. Args: role_id json_body
+upsert_role() {
+  local code
+  code="$(podman exec exarep-nexus curl -s -o /dev/null -w '%{http_code}' -u "${AUTH}" \
+    "http://localhost:8081/service/rest/v1/security/roles/$1" || true)"
+  if [[ "${code}" == "200" ]]; then
+    printf '%s' "$2" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X PUT \
+      -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/security/roles/$1" -d @- >/dev/null
+  else
+    printf '%s' "$2" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+      -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/security/roles" -d @- >/dev/null
+  fi
+}
+
 {% set nexus_roles_by_group = dict(access_groups | map(attribute='name') | zip(access_groups | map(attribute='nexus_roles'))) %}
-{% for user in ((realm | default({}))[keycloak_realm].users | default([]) if keycloak_realm in (realm | default({})) else []) %}
+{% if nexus_roles_from_ldap | bool %}
+# IdM users (idm_users) get roles from the LDAP realm: each access group is an
+# LDAP group, mapped below to a Nexus role of the same name. The IdM CA is
+# trusted through the Nexus truststore.
+export IDM_NEXUS_BIND_PASSWORD='{{ idm_nexus_bind_password }}'
+IDM_CA_PEM_FILE=/opt/exarep/certs/idm-ca.crt
+# The body is the raw PEM, not a JSON string. 409 means it is already trusted.
+podman exec -i exarep-nexus curl -s -o /dev/null -w '%{http_code}' -u "${AUTH}" -X POST \
+    -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/security/ssl/truststore" \
+    --data-binary @- < "${IDM_CA_PEM_FILE}" \
+  | grep -qE '^(201|409)$' || { echo "Adding the IdM CA to the Nexus truststore failed"; exit 1; }
+
+LDAP_NAME={{ directory_hostname | quote }}
+LDAP_EXISTING="$(podman exec exarep-nexus curl -s -u "${AUTH}" \
+  "http://localhost:8081/service/rest/v1/security/ldap/${LDAP_NAME}" || true)"
+LDAP_BODY="$(LDAP_EXISTING="${LDAP_EXISTING}" python3 - <<'PY'
+import json, os
+body = {
+    "name": "{{ directory_hostname }}",
+    "protocol": "ldaps",
+    "useTrustStore": True,
+    "host": "{{ directory_hostname }}",
+    "port": 636,
+    "searchBase": "{{ idm_base_dn }}",
+    "authScheme": "SIMPLE",
+    "authUsername": "uid={{ idm_nexus_bind_uid }},{{ idm_sysaccounts_dn }}",
+    "authPassword": os.environ["IDM_NEXUS_BIND_PASSWORD"],
+    "connectionTimeoutSeconds": 30,
+    "connectionRetryDelaySeconds": 300,
+    "maxIncidentsCount": 3,
+    "userBaseDn": "cn=users,cn=accounts",
+    "userSubtree": False,
+    "userObjectClass": "inetOrgPerson",
+    "userLdapFilter": "",
+    "userIdAttribute": "uid",
+    "userRealNameAttribute": "cn",
+    "userEmailAddressAttribute": "mail",
+    "userPasswordAttribute": "",
+    "ldapGroupsAsRoles": True,
+    "groupType": "dynamic",
+    "userMemberOfAttribute": "memberOf",
+}
+# A missing server returns an error body that also has an "id", so match the name.
+try:
+    existing = json.loads(os.environ["LDAP_EXISTING"])
+except ValueError:
+    existing = {}
+if isinstance(existing, dict) and existing.get("name") == body["name"] and existing.get("id"):
+    body["id"] = existing["id"]
+print(json.dumps(body))
+PY
+)"
+if printf '%s' "${LDAP_BODY}" | python3 -c 'import json,sys; sys.exit(0 if "id" in json.load(sys.stdin) else 1)'; then
+  printf '%s' "${LDAP_BODY}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X PUT \
+    -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/security/ldap/${LDAP_NAME}" -d @- >/dev/null
+else
+  printf '%s' "${LDAP_BODY}" | podman exec -i exarep-nexus curl -sf -u "${AUTH}" -X POST \
+    -H "Content-Type: application/json" "http://localhost:8081/service/rest/v1/security/ldap" -d @- >/dev/null
+fi
+
+# Map each access group (an IdM group) to its Nexus roles.
+{% for group in access_groups if group.nexus_roles %}
+upsert_role {{ group.name | quote }} {{ {'id': group.name, 'name': group.name, 'description': 'IdM group ' ~ group.name, 'privileges': [], 'roles': group.nexus_roles} | to_json | quote }}
+{% endfor %}
+
+# Remove local records left from before IdM, so roles come only from LDAP groups.
+{% for user in idm_users | default([]) %}
+if nexus_user_exists {{ user.username | quote }}; then
+  podman exec exarep-nexus curl -sf -u "${AUTH}" -X DELETE \
+    "http://localhost:8081/service/rest/v1/security/users/{{ user.username | urlencode }}" >/dev/null
+fi
+{% endfor %}
+{% else %}
+# Fallback: a local record per IdM user, with roles from their access groups.
+{% for user in idm_users | default([]) %}
 {% set user_roles = (user.groups | default([])) | map('extract', nexus_roles_by_group) | flatten | unique | list %}
 {% if user_roles %}
 upsert_nexus_user {{ user.username | quote }} {{ user.first_name | quote }} {{ user.last_name | quote }} {{ (user.email | default(user.username ~ '@' ~ domain_name)) | quote }} {{ user_roles | join(',') | quote }}
 {% endif %}
 {% endfor %}
+{% endif %}
 
 # Artifact repositories: upstream proxies, grouped per format in list order.
 repo_body() {

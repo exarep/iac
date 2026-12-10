@@ -33,8 +33,12 @@ cp local_vars.example.yaml local_vars.yaml
 
 ansible-playbook playbooks/pb-validate-aws.yaml
 ansible-playbook playbooks/pb-services-host.yaml
+ansible-playbook playbooks/pb-directory-host.yaml
+ansible-playbook playbooks/pb-directory.yaml
 ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 ```
+
+Run them in this order: the directory host joins the services VPC, and the services stack reads users and groups from Red Hat IdM.
 
 ## Details
 
@@ -56,21 +60,45 @@ lightwell_username: "replace-me"
 lightwell_token: "replace-me"
 artifacts_pipeline_client_secret: "generate-a-strong-password"
 vault_oidc_client_secret: "generate-a-strong-password"
-realm:
-  exarep:
-    users:
-      - username: frank
-        first_name: Frank
-        last_name: Frontend
-        email: frank@exarep.com
-        password: "generate-a-strong-password"
-        groups: [developers]
-      # ...one entry per example user
+idm_admin_password: "generate-a-strong-password"
+idm_directory_manager_password: "generate-a-strong-password"
+idm_keycloak_bind_password: "generate-a-strong-password"
+idm_nexus_bind_password: "generate-a-strong-password"
+idm_users:
+  - username: frank
+    first_name: Frank
+    last_name: Frontend
+    email: frank@exarep.com
+    password: "generate-a-strong-password"
+    groups: [developers]
+  # ...one entry per example user
 ```
+
+### Red Hat IdM (`directory.exarep.com`)
+
+Red Hat IdM is the user directory. It runs on its own RHEL 9 instance in the services VPC:
+
+| Setting        | Value                                    |
+| :---           | :---                                     |
+| Web UI         | `https://directory.exarep.com` (public)  |
+| IdM domain     | `exarep.com`                             |
+| Kerberos realm | `EXAREP.COM`                             |
+| LDAP base DN   | `dc=exarep,dc=com`                       |
+| LDAPS          | Port 636, from the services host only    |
+
+- `pb-directory-host.yaml` creates the instance, its security group, an Elastic IP, and the Route53 and Cloudflare records.
+- `pb-directory.yaml` installs IdM with [ansible-freeipa](https://github.com/freeipa/ansible-freeipa), then creates the access groups, the users in `idm_users`, and two read-only LDAP bind accounts (`uid=keycloak` and `uid=nexus` under `cn=sysaccounts,cn=etc`).
+- Route53 and Cloudflare stay authoritative for DNS, so IdM runs without integrated DNS. `/etc/hosts` maps `directory.exarep.com` to the private address.
+- The web UI uses a certificate from the IdM CA, so browsers warn until you trust `https://directory.exarep.com/ipa/config/ca.crt`. Sign in as `admin` with `idm_admin_password`.
+- IdM expires passwords an administrator sets. Managed passwords instead expire `idm_user_password_valid_days` (89) days after each run, inside the 90-day IdM policy.
+
+Keycloak federates IdM read-only over LDAPS (`idm` user federation provider, vendor Red Hat Directory Server). Only the access groups reach tokens; IdM system groups such as `ipausers` and the IdM `admin` account stay out. Keycloak trusts the IdM CA through `KC_TRUSTSTORE_PATHS`, and both Keycloak and Nexus reach IdM on its private address.
+
+Nexus uses its LDAP realm with IdM groups as roles. Each access group maps to a Nexus role of the same name, so IdM users need no Nexus records. The IdM CA is in the Nexus truststore. Set `nexus_roles_from_ldap: false` to fall back to one local Nexus record per user.
 
 ### Example users
 
-`realm.exarep.users` in `local_vars.yaml` defines example users for the `exarep` realm. `pb-services-stack.yaml` creates missing users through the Keycloak admin API, then resets each profile and password to match `local_vars.yaml` on every run.
+`idm_users` in `local_vars.yaml` defines the users in Red Hat IdM. `pb-directory.yaml` creates them and resets each profile, password, and group membership to match on every run. Keycloak imports them from IdM; local Keycloak users with the same names are removed.
 
 | Username  | Name             | Persona             |
 | :---      | :---             | :---                |
@@ -84,12 +112,12 @@ realm:
 
 ### Access groups
 
-Access is granted through groups, not individual users. `access_groups` in `group_vars/all.yaml` defines each group's Nexus roles and Vault policies; `groups` on each user in `local_vars.yaml` sets membership. The playbook:
+Access is granted through groups, not individual users. `access_groups` in `group_vars/all.yaml` defines each group's Nexus roles and Vault policies; `groups` on each user in `local_vars.yaml` sets membership. The playbooks:
 
-- creates a Keycloak group per access group and keeps memberships exact (users are removed from managed groups no longer listed for them)
-- adds a `groups` claim to tokens from the `vault` client
-- creates a Vault external group per access group, linked to the Keycloak group name, with the group's policies
-- gives each user a Nexus record with the union of their groups' Nexus roles (Nexus OSS cannot map OIDC groups, so it still needs records; users with no roles get none)
+- create an IdM group per access group and keep memberships exact (users are removed from managed groups no longer listed for them)
+- import the access groups into Keycloak through the LDAP group mapper and add a `groups` claim to tokens from the `vault` client
+- create a Vault external group per access group, linked to the group name, with the group's policies
+- map each access group to a Nexus role of the same name, granting the group's Nexus roles through the Nexus LDAP realm
 
 | Group                | Members             | Nexus role     | Vault policies                      |
 | :---                 | :---                | :---           | :---                                |
@@ -104,7 +132,7 @@ Access is granted through groups, not individual users. `access_groups` in `grou
 | `exarep-prod-read`     | Read `secret/prod/`                      |
 | `exarep-secrets-admin` | Read and write everything under `secret/` |
 
-To give someone access, add them to `realm.exarep.users` with the right groups and re-run the playbook. A later step moves users and groups into Red Hat IdM.
+To give someone access, add them to `idm_users` with the right groups and run `pb-directory.yaml`. Keycloak picks up changes within five minutes (changed-user sync), or immediately at their next sign-in.
 
 SSO users get the `exarep-admin` role (admin without Nexus self-service password change). Keep the local Nexus `admin` account for break-glass access.
 
@@ -178,10 +206,14 @@ host_vars/
 playbooks/
   pb-validate-aws.yaml
   pb-services-host.yaml
+  pb-directory-host.yaml
+  pb-directory.yaml
   pb-services-stack.yaml
 roles/
   services_host/
   services_dns/
+  directory_host/
+  directory_server/
   services_stack/
 ansible.cfg
 ```
@@ -192,11 +224,15 @@ ansible.cfg
 | :---                               | :---                                                                                          |
 | `playbooks/pb-validate-aws.yaml`   | Verify AWS credentials and discover VPCs/subnets                                              |
 | `playbooks/pb-services-host.yaml`  | Provision VPC, security group, key pair, Vault KMS key and IAM role, RHEL EC2, and Elastic IP |
-| `playbooks/pb-services-stack.yaml` | DNS, Caddy TLS proxy, Keycloak, Nexus, Vault, oauth2-proxy SSO                                |
+| `playbooks/pb-directory-host.yaml` | Provision the directory host (RHEL EC2, security group, Elastic IP) and its DNS records       |
+| `playbooks/pb-directory.yaml`      | Install Red Hat IdM; manage access groups, users, and LDAP bind accounts                      |
+| `playbooks/pb-services-stack.yaml` | DNS, Caddy TLS proxy, Keycloak (with IdM federation), Nexus, Vault, oauth2-proxy SSO          |
 
 ```shell
 ansible-playbook playbooks/pb-validate-aws.yaml
 ansible-playbook playbooks/pb-services-host.yaml
+ansible-playbook playbooks/pb-directory-host.yaml
+ansible-playbook playbooks/pb-directory.yaml
 ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 ```
 
@@ -208,6 +244,7 @@ ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 | `https://auth.exarep.com`      | Keycloak identity provider |
 | `https://artifacts.exarep.com` | Nexus (SSO via Keycloak)   |
 | `https://secrets.exarep.com`   | HashiCorp Vault            |
+| `https://directory.exarep.com` | Red Hat IdM web UI         |
 
 Open `https://artifacts.exarep.com`, sign in at Keycloak with the `idp_username` / `idp_password` from `local_vars.yaml`, and land in Nexus.
 

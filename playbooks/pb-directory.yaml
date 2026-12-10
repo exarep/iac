@@ -1,0 +1,45 @@
+---
+- name: Discover the directory host
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../local_vars.yaml"
+  tasks:
+    - name: Find directory host instance
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ directory_hostname }}"
+          instance-state-name: running
+      register: directory_host_info
+
+    - name: Fail when the directory host is missing
+      ansible.builtin.fail:
+        msg: "No running instance tagged Name={{ directory_hostname }}. Run playbooks/pb-directory-host.yaml first."
+      when: directory_host_info.instances | length == 0
+
+    - name: Add directory host to in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ directory_hostname }}"
+        groups: ipaserver
+        ansible_host: "{{ directory_host_info.instances[0].public_ip_address }}"
+        ansible_user: "{{ services_host_ssh_user }}"
+        ansible_ssh_private_key_file: "{{ services_host_key_path }}"
+        ansible_python_interpreter: /usr/bin/python3
+        directory_host_private_ip: "{{ directory_host_info.instances[0].private_ip_address }}"
+
+- name: Wait for SSH on the directory host
+  hosts: ipaserver
+  gather_facts: false
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+- name: Install Red Hat IdM and manage users and groups
+  hosts: ipaserver
+  become: true
+  vars_files:
+    - "{{ playbook_dir }}/../local_vars.yaml"
+  roles:
+    - role: directory_server

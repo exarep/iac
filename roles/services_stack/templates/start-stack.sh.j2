@@ -10,19 +10,25 @@ if ! podman network exists "${NETWORK_NAME}"; then
   podman network create "${NETWORK_NAME}"
 fi
 
+# Start a container, or keep it if it runs with the same arguments. A label holds
+# a hash of the arguments, so changed settings recreate the container.
 ensure_running() {
   local name="$1"
   shift
+  local config
+  config="$(printf '%s\0' "$@" | sha256sum | cut -c1-16)"
   if podman container exists "${name}"; then
-    local status
+    local status current
     status="$(podman inspect -f '{% raw %}{{.State.Status}}{% endraw %}' "${name}")"
-    if [[ "${status}" == "running" ]]; then
+    current="$(podman inspect -f '{% raw %}{{index .Config.Labels "exarep.config"}}{% endraw %}' "${name}")"
+    if [[ "${status}" == "running" && "${current}" == "${config}" ]]; then
       echo "${name} already running"
       return 0
     fi
     podman rm -f "${name}" >/dev/null
   fi
-  podman run -d --name "${name}" --network "${NETWORK_NAME}" --restart unless-stopped "$@"
+  podman run -d --name "${name}" --network "${NETWORK_NAME}" --restart unless-stopped \
+    --label "exarep.config=${config}" "$@"
 }
 
 force_running() {
@@ -63,11 +69,19 @@ ensure_running exarep-keycloak \
   -e KC_PROXY_HEADERS=xforwarded \
   -e KC_HEALTH_ENABLED=true \
   -e KC_CACHE=local \
+{% if directory_host_private_ip | default('') %}
+  -e KC_TRUSTSTORE_PATHS=/opt/keycloak/conf/truststores \
+  -v /opt/exarep/certs:/opt/keycloak/conf/truststores:ro,z \
+  --add-host={{ directory_hostname }}:{{ directory_host_private_ip }} \
+{% endif %}
   -v /opt/exarep/keycloak/import:/opt/keycloak/data/import:Z \
   {{ keycloak_image }} start --import-realm
 
 # Nexus
 ensure_running exarep-nexus \
+{% if directory_host_private_ip | default('') %}
+  --add-host={{ directory_hostname }}:{{ directory_host_private_ip }} \
+{% endif %}
   -v /opt/exarep/nexus-data:/nexus-data:Z \
   {{ nexus_image }}
 

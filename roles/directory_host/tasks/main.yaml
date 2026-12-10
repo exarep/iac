@@ -1,0 +1,151 @@
+---
+# Directory host for Red Hat IdM in the services VPC. Run pb-services-host.yaml
+# first: this role reuses its VPC, subnet, key pair, and security group.
+
+- name: Find the services VPC
+  amazon.aws.ec2_vpc_net_info:
+    region: "{{ aws_region }}"
+    filters:
+      "tag:Name": "{{ services_host_vpc_name }}"
+  register: directory_host_vpcs
+
+- name: Find the services subnet
+  amazon.aws.ec2_vpc_subnet_info:
+    region: "{{ aws_region }}"
+    filters:
+      vpc-id: "{{ directory_host_vpcs.vpcs[0].id }}"
+      "tag:Name": "{{ services_host_vpc_name }}-public"
+  register: directory_host_subnets
+  when: directory_host_vpcs.vpcs | length > 0
+
+- name: Find the services host security group
+  amazon.aws.ec2_security_group_info:
+    region: "{{ aws_region }}"
+    filters:
+      group-name: "{{ services_hostname }}"
+      vpc-id: "{{ directory_host_vpcs.vpcs[0].id }}"
+  register: directory_host_services_sg
+  when: directory_host_vpcs.vpcs | length > 0
+
+- name: Require the services host network
+  ansible.builtin.assert:
+    that:
+      - directory_host_vpcs.vpcs | length > 0
+      - directory_host_subnets.subnets | length > 0
+      - directory_host_services_sg.security_groups | length > 0
+    fail_msg: Run playbooks/pb-services-host.yaml first; the directory host joins its VPC.
+    quiet: true
+
+# The web UI is public. LDAPS is reachable only from the services host.
+- name: Ensure directory host security group exists
+  amazon.aws.ec2_security_group:
+    name: "{{ directory_hostname }}"
+    description: Security group for Exarep directory host (Red Hat IdM)
+    vpc_id: "{{ directory_host_vpcs.vpcs[0].id }}"
+    region: "{{ aws_region }}"
+    rules:
+      - proto: tcp
+        ports:
+          - 22
+        cidr_ip: 0.0.0.0/0
+        rule_desc: SSH
+      - proto: tcp
+        ports:
+          - 443
+        cidr_ip: 0.0.0.0/0
+        rule_desc: IdM web UI
+      - proto: tcp
+        ports:
+          - 636
+        group_id: "{{ directory_host_services_sg.security_groups[0].group_id }}"
+        rule_desc: LDAPS from the services host
+    tags:
+      Name: "{{ directory_hostname }}"
+    state: present
+  register: directory_host_sg
+
+- name: Find latest RHEL 9 AMI from Red Hat
+  amazon.aws.ec2_ami_info:
+    region: "{{ aws_region }}"
+    owners: "{{ services_host_ami_owners }}"
+    filters:
+      name: "{{ services_host_ami_name_pattern }}"
+      state: available
+      architecture: x86_64
+      root-device-type: ebs
+      virtualization-type: hvm
+  register: directory_host_amis
+
+- name: Fail when no RHEL AMI is found
+  ansible.builtin.fail:
+    msg: "No RHEL 9 AMI matching '{{ services_host_ami_name_pattern }}' found in {{ aws_region }}."
+  when: directory_host_amis.images | length == 0
+
+- name: Ensure directory host EC2 instance exists
+  amazon.aws.ec2_instance:
+    name: "{{ directory_hostname }}"
+    region: "{{ aws_region }}"
+    key_name: "{{ services_host_key_name }}"
+    instance_type: "{{ directory_host_instance_type }}"
+    image_id: "{{ (directory_host_amis.images | sort(attribute='creation_date') | last).image_id }}"
+    vpc_subnet_id: "{{ directory_host_subnets.subnets[0].id }}"
+    security_groups:
+      - "{{ directory_host_sg.group_id }}"
+    volumes:
+      - device_name: /dev/sda1
+        ebs:
+          volume_size: "{{ directory_host_volume_size_gb }}"
+          volume_type: gp3
+          delete_on_termination: true
+    tags:
+      Name: "{{ directory_hostname }}"
+      Hostname: "{{ directory_hostname }}"
+      Role: directory-host
+    wait: true
+    wait_timeout: 600
+    state: running
+  register: directory_host_instance
+
+- name: Ensure Elastic IP is associated with the directory host
+  amazon.aws.ec2_eip:
+    device_id: "{{ directory_host_instance.instance_ids[0] }}"
+    in_vpc: true
+    region: "{{ aws_region }}"
+    reuse_existing_ip_allowed: true
+    tag_name: Name
+    tag_value: "{{ directory_hostname }}"
+    tags:
+      Name: "{{ directory_hostname }}"
+    state: present
+  register: directory_host_eip
+
+- name: Ensure Route53 A record points at the directory host
+  amazon.aws.route53:
+    state: present
+    zone: "{{ domain_name }}"
+    record: "{{ directory_hostname }}"
+    type: A
+    ttl: 60
+    value: "{{ directory_host_eip.public_ip }}"
+    overwrite: true
+    wait: true
+
+- name: Ensure Cloudflare A record points at the directory host
+  community.general.cloudflare_dns:
+    zone: "{{ domain_name }}"
+    api_token: "{{ cloudflare_api_token }}"
+    record: "{{ directory_hostname.split('.')[0] }}"
+    type: A
+    value: "{{ directory_host_eip.public_ip }}"
+    ttl: 60
+    solo: true
+    state: present
+  no_log: true
+
+- name: Display directory host details
+  ansible.builtin.debug:
+    msg:
+      - "Hostname: {{ directory_hostname }}"
+      - "Instance ID: {{ directory_host_instance.instance_ids[0] }}"
+      - "Public IP: {{ directory_host_eip.public_ip }}"
+      - "SSH: ssh -o IdentitiesOnly=yes -i {{ services_host_key_path }} {{ services_host_ssh_user }}@{{ directory_hostname }}"

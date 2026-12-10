@@ -16,6 +16,7 @@ There is a single EC2 instance that hosts Exarep's "existing" services. These ar
 
 * Hostname - services - services.exarep.com
 * Identity Provider - auth.exarep.com (Keycloak)
+* User Directory - directory.exarep.com (Red Hat IdM)
 * Artifact Repository - artifacts.exarep.com (Sonatype Nexus Repository)
 * Secrets Management - secrets.exarep.com (HashiCorp Vault)
 
@@ -23,8 +24,12 @@ There is a single EC2 instance that hosts Exarep's "existing" services. These ar
 
 * Internal Identity Provider - Keycloak - https://auth.exarep.com
   * Realms: exarep
+  * Users and groups federated read-only from Red Hat IdM
+* User Directory - Red Hat IdM - https://directory.exarep.com
+  * IdM domain exarep.com, Kerberos realm EXAREP.COM, LDAP base dc=exarep,dc=com
+  * LDAPS only from the services host
 * Artifact Repository - Sonatype Nexus Repository - https://artifacts.exarep.com
-  * SSO through exarep realm
+  * SSO through exarep realm; roles from IdM groups through the LDAP realm
   * Proxies Red Hat Lightwell first (Maven, PyPI, npm); Maven falls back to Red Hat GA, then Maven Central
 * Secrets Management - HashiCorp Vault - https://secrets.exarep.com
   * Auto-unseal with AWS KMS

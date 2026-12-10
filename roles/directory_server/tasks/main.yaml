@@ -1,0 +1,132 @@
+---
+# Red Hat IdM server on the directory host, then the access groups, users, and
+# read-only LDAP bind accounts for Keycloak and Nexus.
+
+- name: Require IdM secrets from local_vars.yaml
+  ansible.builtin.assert:
+    that:
+      - idm_admin_password | default('') | length >= 8
+      - idm_directory_manager_password | default('') | length >= 8
+      - idm_keycloak_bind_password | default('') | length >= 8
+      - idm_nexus_bind_password | default('') | length >= 8
+    fail_msg: Set the idm_* passwords (8 or more characters) in local_vars.yaml.
+    quiet: true
+
+# IdM needs its hostname to resolve to an address on the host. Public DNS points
+# at the Elastic IP, so /etc/hosts maps the name to the private address.
+- name: Set the directory host name
+  ansible.builtin.hostname:
+    name: "{{ directory_hostname }}"
+
+- name: Keep the host name across reboots
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-exarep-hostname.cfg
+    content: "preserve_hostname: true\n"
+    mode: "0644"
+
+- name: Map the directory host name to its private address
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ directory_hostname | regex_escape }}(\s|$)'
+    line: "{{ directory_host_private_ip }} {{ directory_hostname }} {{ directory_hostname.split('.')[0] }}"
+
+- name: Install the IdM server
+  ansible.builtin.include_role:
+    name: freeipa.ansible_freeipa.ipaserver
+  vars:
+    ipaadmin_password: "{{ idm_admin_password }}"
+    ipadm_password: "{{ idm_directory_manager_password }}"
+    ipaserver_domain: "{{ idm_domain }}"
+    ipaserver_realm: "{{ idm_realm }}"
+    ipaserver_hostname: "{{ directory_hostname }}"
+    ipaserver_ip_addresses:
+      - "{{ directory_host_private_ip }}"
+    ipaserver_setup_dns: false
+    ipaserver_no_host_dns: true
+    ipaserver_setup_firewalld: false
+
+- name: Ensure access groups exist
+  freeipa.ansible_freeipa.ipagroup:
+    ipaadmin_password: "{{ idm_admin_password }}"
+    name: "{{ item.name }}"
+    description: "Exarep access group {{ item.name }}"
+  loop: "{{ access_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Require user groups to be defined in access_groups
+  ansible.builtin.assert:
+    that: (item.groups | default([])) | difference(access_groups | map(attribute='name') | list) | length == 0
+    fail_msg: "User {{ item.username }} lists groups not in access_groups."
+    quiet: true
+  loop: "{{ idm_users | default([]) }}"
+  loop_control:
+    label: "{{ item.username }}"
+
+# local_vars.yaml is the source of truth: profiles and passwords are set each run.
+- name: Ensure users exist with their profiles and passwords
+  freeipa.ansible_freeipa.ipauser:
+    ipaadmin_password: "{{ idm_admin_password }}"
+    name: "{{ item.username }}"
+    first: "{{ item.first_name }}"
+    last: "{{ item.last_name }}"
+    email:
+      - "{{ item.email | default(item.username ~ '@' ~ domain_name) }}"
+    password: "{{ item.password }}"
+    passwordexpiration: "{{ '%Y-%m-%d %H:%M:%S' | strftime((now(utc=true).timestamp() | int) + idm_user_password_valid_days * 86400, utc=true) }}"
+    update_password: always
+  loop: "{{ idm_users | default([]) }}"
+  loop_control:
+    label: "{{ item.username }}"
+  changed_when: false
+  no_log: true
+
+# Membership in access groups is exact: users not listed are removed.
+- name: Set access group members
+  freeipa.ansible_freeipa.ipagroup:
+    ipaadmin_password: "{{ idm_admin_password }}"
+    name: "{{ item.name }}"
+    user: "{{ idm_users | default([]) | selectattr('groups', 'contains', item.name) | map(attribute='username') | list }}"
+  loop: "{{ access_groups }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# System accounts are bind DNs outside cn=users, so they cannot sign in anywhere.
+- name: Ensure LDAP bind accounts exist
+  community.general.ldap_entry:
+    server_uri: ldap://localhost
+    bind_dn: cn=Directory Manager
+    bind_pw: "{{ idm_directory_manager_password }}"
+    dn: "uid={{ item.uid }},{{ idm_sysaccounts_dn }}"
+    objectClass:
+      - account
+      - simplesecurityobject
+    attributes:
+      uid: "{{ item.uid }}"
+      userPassword: "{{ item.password }}"
+      passwordExpirationTime: "20380119031407Z"
+      nsIdleTimeout: "0"
+  loop:
+    - uid: "{{ idm_keycloak_bind_uid }}"
+      password: "{{ idm_keycloak_bind_password }}"
+    - uid: "{{ idm_nexus_bind_uid }}"
+      password: "{{ idm_nexus_bind_password }}"
+  loop_control:
+    label: "{{ item.uid }}"
+  no_log: true
+
+- name: Set LDAP bind account passwords
+  community.general.ldap_passwd:
+    server_uri: ldap://localhost
+    bind_dn: cn=Directory Manager
+    bind_pw: "{{ idm_directory_manager_password }}"
+    dn: "uid={{ item.uid }},{{ idm_sysaccounts_dn }}"
+    passwd: "{{ item.password }}"
+  loop:
+    - uid: "{{ idm_keycloak_bind_uid }}"
+      password: "{{ idm_keycloak_bind_password }}"
+    - uid: "{{ idm_nexus_bind_uid }}"
+      password: "{{ idm_nexus_bind_password }}"
+  loop_control:
+    label: "{{ item.uid }}"
+  no_log: true

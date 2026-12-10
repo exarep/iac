@@ -45,6 +45,28 @@
         services_host_public_ip: "{{ services_host_eips.addresses[0].public_ip | default(services_host_info.instances[0].public_ip_address) }}"
         services_host_instance_id: "{{ services_host_info.instances[0].instance_id }}"
 
+    - name: Find the directory host instance
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ directory_hostname }}"
+          instance-state-name: running
+      register: directory_host_info
+
+    - name: Fail when the directory host is missing
+      ansible.builtin.fail:
+        msg: "No running instance tagged Name={{ directory_hostname }}. Run pb-directory-host.yaml and pb-directory.yaml first."
+      when: directory_host_info.instances | length == 0
+
+    - name: Add the directory host to in-memory inventory
+      ansible.builtin.add_host:
+        name: "{{ directory_hostname }}"
+        groups: directory_hosts
+        ansible_host: "{{ directory_host_info.instances[0].public_ip_address }}"
+        ansible_user: "{{ services_host_ssh_user }}"
+        ansible_ssh_private_key_file: "{{ services_host_key_path }}"
+        ansible_python_interpreter: /usr/bin/python3
+
     - name: Publish DNS for services host
       ansible.builtin.include_role:
         name: services_dns
@@ -57,6 +79,15 @@
         ansible_user: "{{ services_host_ssh_user }}"
         ansible_ssh_private_key_file: "{{ services_host_key_path }}"
         ansible_python_interpreter: /usr/bin/python3
+
+- name: Read the IdM CA certificate
+  hosts: directory_hosts
+  gather_facts: false
+  tasks:
+    - name: Read /etc/ipa/ca.crt
+      ansible.builtin.slurp:
+        src: /etc/ipa/ca.crt
+      register: idm_ca_slurp
 
 - name: Wait for SSH on services host
   hosts: services_hosts
@@ -71,5 +102,8 @@
   become: true
   vars_files:
     - "{{ playbook_dir }}/../local_vars.yaml"
+  vars:
+    directory_host_private_ip: "{{ hostvars['localhost'].directory_host_info.instances[0].private_ip_address }}"
+    idm_ca_pem: "{{ hostvars[directory_hostname].idm_ca_slurp.content | b64decode }}"
   roles:
     - role: services_stack

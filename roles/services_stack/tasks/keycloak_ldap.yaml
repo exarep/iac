@@ -1,0 +1,203 @@
+---
+# Keycloak reads users and access groups from Red Hat IdM over LDAPS (read-only).
+# Runs after keycloak_clients.yaml, which sets keycloak_admin_api and keycloak_admin_headers.
+
+- name: Read the Keycloak realm
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_realm_info
+  no_log: true
+
+- name: Set IdM user federation settings
+  ansible.builtin.set_fact:
+    keycloak_idm_provider:
+      name: idm
+      providerId: ldap
+      providerType: org.keycloak.storage.UserStorageProvider
+      parentId: "{{ keycloak_realm_info.json.id }}"
+      config:
+        enabled: ["true"]
+        priority: ["0"]
+        vendor: ["rhds"]
+        connectionUrl: ["ldaps://{{ directory_hostname }}:636"]
+        startTls: ["false"]
+        useTruststoreSpi: ["always"]
+        connectionPooling: ["true"]
+        authType: ["simple"]
+        bindDn: ["uid={{ idm_keycloak_bind_uid }},{{ idm_sysaccounts_dn }}"]
+        bindCredential: ["{{ idm_keycloak_bind_password }}"]
+        editMode: ["READ_ONLY"]
+        usersDn: ["{{ idm_users_dn }}"]
+        usernameLDAPAttribute: ["uid"]
+        rdnLDAPAttribute: ["uid"]
+        uuidLDAPAttribute: ["ipaUniqueID"]
+        userObjectClasses: ["inetOrgPerson, organizationalPerson"]
+        # The IdM admin account stays out of the realm.
+        customUserSearchFilter: ["(!(uid=admin))"]
+        searchScope: ["1"]
+        pagination: ["true"]
+        importEnabled: ["true"]
+        syncRegistrations: ["false"]
+        # oauth2-proxy requires a verified email; IdM is the trusted source.
+        trustEmail: ["true"]
+        allowKerberosAuthentication: ["false"]
+        useKerberosForPasswordAuthentication: ["false"]
+        batchSizeForSync: ["1000"]
+        fullSyncPeriod: ["86400"]
+        changedSyncPeriod: ["300"]
+        cachePolicy: ["DEFAULT"]
+  no_log: true
+
+- name: Look up the IdM user federation provider
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components?type=org.keycloak.storage.UserStorageProvider&name=idm"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_idm_lookup
+  no_log: true
+
+- name: Create the IdM user federation provider
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ keycloak_idm_provider }}"
+    status_code: [201]
+  when: keycloak_idm_lookup.json | length == 0
+  changed_when: true
+  no_log: true
+
+- name: Update the IdM user federation provider
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components/{{ keycloak_idm_lookup.json[0].id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ keycloak_idm_lookup.json[0] | combine(keycloak_idm_provider, recursive=true) }}"
+    status_code: [204]
+  when: keycloak_idm_lookup.json | length > 0
+  changed_when: false
+  no_log: true
+
+- name: Read the IdM user federation provider ID
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components?type=org.keycloak.storage.UserStorageProvider&name=idm"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_idm_component
+  no_log: true
+
+- name: Set group mapper settings
+  ansible.builtin.set_fact:
+    keycloak_idm_id: "{{ keycloak_idm_component.json[0].id }}"
+    keycloak_idm_group_mapper:
+      name: groups
+      providerId: group-ldap-mapper
+      providerType: org.keycloak.storage.ldap.mappers.LDAPStorageMapper
+      parentId: "{{ keycloak_idm_component.json[0].id }}"
+      config:
+        groups.dn: ["{{ idm_groups_dn }}"]
+        group.name.ldap.attribute: ["cn"]
+        group.object.classes: ["groupOfNames"]
+        preserve.group.inheritance: ["false"]
+        ignore.missing.groups: ["true"]
+        membership.ldap.attribute: ["member"]
+        membership.attribute.type: ["DN"]
+        membership.user.ldap.attribute: ["uid"]
+        # Only access groups reach tokens, not IdM system groups such as ipausers.
+        groups.ldap.filter: ["(|{% for g in access_groups %}(cn={{ g.name }}){% endfor %})"]
+        mode: ["READ_ONLY"]
+        user.roles.retrieve.strategy: ["GET_GROUPS_FROM_USER_MEMBEROF_ATTRIBUTE"]
+        memberof.ldap.attribute: ["memberOf"]
+        drop.non.existing.groups.during.sync: ["false"]
+        groups.path: ["/"]
+
+- name: Look up the group mapper
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components?parent={{ keycloak_idm_id }}&type=org.keycloak.storage.ldap.mappers.LDAPStorageMapper&name=groups"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_group_mapper_lookup
+
+- name: Create the group mapper
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ keycloak_idm_group_mapper }}"
+    status_code: [201]
+  when: keycloak_group_mapper_lookup.json | length == 0
+  changed_when: true
+
+- name: Update the group mapper
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components/{{ keycloak_group_mapper_lookup.json[0].id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ keycloak_group_mapper_lookup.json[0] | combine(keycloak_idm_group_mapper, recursive=true) }}"
+    status_code: [204]
+  when: keycloak_group_mapper_lookup.json | length > 0
+  changed_when: false
+
+# Local users from before IdM shadow the directory, so remove them.
+- name: Look up local copies of IdM users
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users?username={{ item.username | urlencode }}&exact=true"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  loop: "{{ idm_users | default([]) }}"
+  loop_control:
+    label: "{{ item.username }}"
+  register: keycloak_local_user_lookup
+  no_log: true
+
+- name: Remove local copies of IdM users
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ item.json[0].id }}"
+    method: DELETE
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [204]
+  loop: "{{ keycloak_local_user_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.username }}"
+  when:
+    - item.json | length > 0
+    - not item.json[0].federationLink | default('')
+  changed_when: true
+  no_log: true
+
+- name: Read the group mapper ID
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/components?parent={{ keycloak_idm_id }}&type=org.keycloak.storage.ldap.mappers.LDAPStorageMapper&name=groups"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_group_mapper
+
+- name: Sync access groups from IdM
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/user-storage/{{ keycloak_idm_id }}/mappers/{{ keycloak_group_mapper.json[0].id }}/sync?direction=fedToKeycloak"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_group_sync
+  changed_when: false
+
+- name: Sync users from IdM
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/user-storage/{{ keycloak_idm_id }}/sync?action=triggerFullSync"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_user_sync
+  changed_when: false
+
+- name: Show directory sync results
+  ansible.builtin.debug:
+    msg:
+      - "Groups: {{ keycloak_group_sync.json.status | default(keycloak_group_sync.json) }}"
+      - "Users: {{ keycloak_user_sync.json.status | default(keycloak_user_sync.json) }}"

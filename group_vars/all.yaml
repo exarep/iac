@@ -8,6 +8,7 @@ services_hostname: services.exarep.com
 idp_hostname: auth.exarep.com
 artifact_hostname: artifacts.exarep.com
 vault_hostname: secrets.exarep.com
+directory_hostname: directory.exarep.com
 
 # Services host foundation
 services_host_vpc_name: exarep
@@ -21,6 +22,29 @@ services_host_ami_owners:
   - "309956199498"
 services_host_ami_name_pattern: RHEL-9*_HVM-*-x86_64-*-Hourly2-GP3
 services_host_ssh_user: ec2-user
+
+# Directory host: Red Hat IdM on its own RHEL 9 instance in the services VPC.
+# Reuses the services host key pair and AMI lookup. IdM needs at least 4 GiB RAM.
+directory_host_instance_type: t3.large
+directory_host_volume_size_gb: 30
+
+# Red Hat IdM. Route53 and Cloudflare stay authoritative for DNS, so IdM runs
+# without integrated DNS. Users, groups, and memberships come from idm_users in
+# local_vars.yaml; Keycloak and Nexus read IdM over LDAPS on the private network.
+idm_domain: exarep.com
+idm_realm: EXAREP.COM
+idm_base_dn: dc=exarep,dc=com
+idm_users_dn: "cn=users,cn=accounts,dc=exarep,dc=com"
+idm_groups_dn: "cn=groups,cn=accounts,dc=exarep,dc=com"
+idm_sysaccounts_dn: "cn=sysaccounts,cn=etc,dc=exarep,dc=com"
+idm_keycloak_bind_uid: keycloak
+idm_nexus_bind_uid: nexus
+# IdM expires passwords an administrator sets. Managed passwords instead expire
+# this many days after each playbook run, within the IdM 90-day policy maximum.
+idm_user_password_valid_days: 89
+# Nexus roles for IdM users come from the Nexus LDAP realm (IdM groups mapped
+# to roles of the same name). false falls back to a local Nexus record per user.
+nexus_roles_from_ldap: true
 
 # Keycloak / Nexus stack
 keycloak_realm: exarep
