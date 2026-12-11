@@ -72,6 +72,7 @@ artifacts_cli_client_id: artifacts-cli
 artifacts_cli_token_lifespan_seconds: 28800
 artifacts_pipeline_client_id: artifacts-pipeline
 vault_kms_key_alias: exarep-vault-unseal
+vault_instance_role: exarep-vault-unseal
 
 # Vault sign-in through Keycloak (OIDC auth method). vault_oidc_client_secret
 # goes in local_vars.yaml. Access comes from access_groups below.

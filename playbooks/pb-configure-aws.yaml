@@ -1,0 +1,8 @@
+---
+- name: Configure the Exarep AWS environment (network, access, Elastic IPs, DNS)
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ playbook_dir }}/../local_vars.yaml"
+  roles:
+    - role: aws_environment

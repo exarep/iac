@@ -1,0 +1,19 @@
+---
+# Everything in AWS and DNS that is not a host: account checks, network, security
+# groups, key pair, Vault unseal key and role, Elastic IPs, and DNS records.
+# The host playbooks look these up by name and only create instances.
+
+- name: Validate the AWS account
+  ansible.builtin.include_tasks: validate.yaml
+
+- name: Configure the network
+  ansible.builtin.include_tasks: network.yaml
+
+- name: Configure access (key pair, Vault unseal key and role)
+  ansible.builtin.include_tasks: access.yaml
+
+- name: Allocate Elastic IPs
+  ansible.builtin.include_tasks: addresses.yaml
+
+- name: Publish DNS
+  ansible.builtin.include_tasks: dns.yaml

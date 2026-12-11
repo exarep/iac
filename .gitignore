@@ -51,3 +51,6 @@ local_vars.yml
 .idea/
 .vscode/
 *~
+
+# Ansible local cache
+.ansible/

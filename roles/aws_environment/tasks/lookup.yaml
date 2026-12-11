@@ -1,0 +1,53 @@
+---
+# Used by the host roles: find the subnet, the host's security group, and the
+# host's Elastic IP that pb-configure-aws.yaml created. Set
+# aws_environment_lookup_hostname to the host name.
+
+- name: Find the VPC
+  amazon.aws.ec2_vpc_net_info:
+    region: "{{ aws_region }}"
+    filters:
+      "tag:Name": "{{ services_host_vpc_name }}"
+  register: aws_environment_lookup_vpcs
+
+- name: Find the public subnet, security group, and Elastic IP
+  when: aws_environment_lookup_vpcs.vpcs | length > 0
+  block:
+    - name: Find the public subnet
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ aws_region }}"
+        filters:
+          vpc-id: "{{ aws_environment_lookup_vpcs.vpcs[0].id }}"
+          "tag:Name": "{{ services_host_vpc_name }}-public"
+      register: aws_environment_lookup_subnets
+
+    - name: Find the host security group
+      amazon.aws.ec2_security_group_info:
+        region: "{{ aws_region }}"
+        filters:
+          group-name: "{{ aws_environment_lookup_hostname }}"
+          vpc-id: "{{ aws_environment_lookup_vpcs.vpcs[0].id }}"
+      register: aws_environment_lookup_sgs
+
+    - name: Find the host Elastic IP
+      amazon.aws.ec2_eip_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ aws_environment_lookup_hostname }}"
+      register: aws_environment_lookup_eips
+
+- name: Require the environment from pb-configure-aws.yaml
+  ansible.builtin.assert:
+    that:
+      - aws_environment_lookup_vpcs.vpcs | length > 0
+      - aws_environment_lookup_subnets.subnets | length > 0
+      - aws_environment_lookup_sgs.security_groups | length > 0
+      - aws_environment_lookup_eips.addresses | length > 0
+    fail_msg: "The network, security group, or Elastic IP for {{ aws_environment_lookup_hostname }} is missing. Run playbooks/pb-configure-aws.yaml first."
+    quiet: true
+
+- name: Set environment facts for the host
+  ansible.builtin.set_fact:
+    aws_environment_subnet_id: "{{ aws_environment_lookup_subnets.subnets[0].id }}"
+    aws_environment_sg_id: "{{ aws_environment_lookup_sgs.security_groups[0].group_id }}"
+    aws_environment_eip: "{{ aws_environment_lookup_eips.addresses[0].public_ip }}"

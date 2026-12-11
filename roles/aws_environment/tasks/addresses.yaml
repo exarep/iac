@@ -1,0 +1,35 @@
+---
+# Each host gets an Elastic IP tagged with its hostname. Allocating them here,
+# before the instances exist, lets DNS be published once and survive instance
+# rebuilds. The host playbooks associate the address by tag.
+
+- name: Find Elastic IPs by hostname tag
+  amazon.aws.ec2_eip_info:
+    region: "{{ aws_region }}"
+    filters:
+      "tag:Name": "{{ item }}"
+  loop: "{{ aws_environment_eip_hostnames }}"
+  register: aws_environment_eip_lookup
+
+- name: Allocate missing Elastic IPs
+  amazon.aws.ec2_eip:
+    in_vpc: true
+    region: "{{ aws_region }}"
+    tags:
+      Name: "{{ item.item }}"
+    state: present
+  loop: "{{ aws_environment_eip_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.addresses | length == 0
+  register: aws_environment_eip_allocated
+
+- name: Set Elastic IP facts
+  ansible.builtin.set_fact:
+    aws_environment_eips: >-
+      {{ aws_environment_eips | default({}) | combine({
+           item.0.item: item.0.addresses[0].public_ip if item.0.addresses | length > 0 else item.1.public_ip
+         }) }}
+  loop: "{{ aws_environment_eip_lookup.results | zip(aws_environment_eip_allocated.results) | list }}"
+  loop_control:
+    label: "{{ item.0.item }}"

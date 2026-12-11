@@ -1,6 +1,6 @@
 # Infrastructure as Code
 
-Ansible playbooks for Exarep infrastructure on an RHDP AWS Blank Open Environment. Route53 hosts the zone; Cloudflare A records forward to the services host Elastic IP. Existing services (Keycloak, Nexus, Vault) run on a shared EC2 host behind a host-header proxy on 443.
+Ansible playbooks for Exarep infrastructure on an RHDP AWS Blank Open Environment. Cloudflare is authoritative for `exarep.com`; a Route53 zone mirrors the same records. `pb-configure-aws.yaml` sets up everything that is not a host (network, security groups, key pair, Vault unseal key and role, Elastic IPs, and DNS), so the host playbooks only create instances. Existing services (Keycloak, Nexus, Vault) run on a shared EC2 host behind a host-header proxy on 443.
 
 ## Setup
 
@@ -31,14 +31,14 @@ aws configure
 cp local_vars.example.yaml local_vars.yaml
 # edit local_vars.yaml with actual secrets
 
-ansible-playbook playbooks/pb-validate-aws.yaml
+ansible-playbook playbooks/pb-configure-aws.yaml
 ansible-playbook playbooks/pb-services-host.yaml
 ansible-playbook playbooks/pb-directory-host.yaml
 ansible-playbook playbooks/pb-directory.yaml
 ansible-playbook playbooks/pb-services-stack.yaml -e @local_vars.yaml
 ```
 
-Run them in this order: the directory host joins the services VPC, and the services stack reads users and groups from Red Hat IdM.
+Run them in this order: the host playbooks use the network and Elastic IPs from `pb-configure-aws.yaml`, and the services stack reads users and groups from Red Hat IdM. DNS points at the Elastic IPs, so it is published once and survives host rebuilds.
 
 ## Details
 
@@ -87,9 +87,9 @@ Red Hat IdM is the user directory. It runs on its own RHEL 9 instance in the ser
 | LDAP base DN   | `dc=exarep,dc=com`                       |
 | LDAPS          | Port 636, from the services host only    |
 
-- `pb-directory-host.yaml` creates the instance, its security group, an Elastic IP, and the Route53 and Cloudflare records.
+- `pb-configure-aws.yaml` creates the security group, the Elastic IP, and the Route53 and Cloudflare records; `pb-directory-host.yaml` creates the instance.
 - `pb-directory.yaml` installs IdM with [ansible-freeipa](https://github.com/freeipa/ansible-freeipa), then creates the access groups, the users in `idm_users`, and two read-only LDAP bind accounts (`uid=keycloak` and `uid=nexus` under `cn=sysaccounts,cn=etc`).
-- Route53 and Cloudflare stay authoritative for DNS, so IdM runs without integrated DNS. `/etc/hosts` maps `directory.exarep.com` to the private address.
+- Cloudflare stays authoritative for DNS (Route53 mirrors it), so IdM runs without integrated DNS. `/etc/hosts` maps `directory.exarep.com` to the private address.
 - The web UI has a Let's Encrypt certificate. Sign in as `admin` with `idm_admin_password`.
 - LDAPS keeps the IdM CA certificate; Keycloak and Nexus trust the IdM CA, which `pb-services-stack.yaml` reads from `/etc/ipa/ca.crt` on the directory host.
 - IdM expires passwords an administrator sets. Managed passwords instead expire `idm_user_password_valid_days` (89) days after each run, inside the 90-day IdM policy.
@@ -169,7 +169,7 @@ Upstreams live in `upstream_repositories` in `group_vars/all.yaml`, in group ord
 
 Nexus Community Edition serves no components until its EULA is accepted. With `nexus_accept_eula: true` in `group_vars/all.yaml`, the playbook accepts the [Sonatype CE EULA](https://links.sonatype.com/products/nxrm/ce-eula) through the REST API.
 
-For PyPI and npm, anything Lightwell lacks returns `404`. Nexus merges `maven-metadata.xml` across group members, so Maven version ranges and `LATEST` can pick a Central-only version; pin versions in builds.
+For PyPI and npm, anything Lightwell lacks returns `404`. Nexus merges `maven-metadata.xml` across group members, so Maven version ranges and `LATEST` can pick a Central-only version; pin versions in builds. Lightwell remediated Maven builds carry an `rhlw` version qualifier (for example `2.18.0.rhlw-00010`), so a build gets them only by pinning those versions; see [Getting Started](https://exarep.github.io/development/getting-started/#use-lightwell-remediated-versions) on the site.
 
 The playbook also deletes the public proxies Nexus creates on first boot (`maven-central`, `nuget.org-proxy`) and the default groups that contain them (`maven-public`, `nuget-group`).
 
@@ -248,15 +248,15 @@ hosts.yaml
 group_vars/all.yaml
 host_vars/
 playbooks/
-  pb-validate-aws.yaml
+  pb-configure-aws.yaml
   pb-services-host.yaml
   pb-directory-host.yaml
   pb-directory.yaml
   pb-services-stack.yaml
   pb-workstation.yaml
 roles/
+  aws_environment/
   services_host/
-  services_dns/
   directory_host/
   directory_server/
   services_stack/
@@ -266,17 +266,17 @@ ansible.cfg
 
 ### Playbooks
 
-| Playbook                           | Purpose                                                                                       |
-| :---                               | :---                                                                                          |
-| `playbooks/pb-validate-aws.yaml`   | Verify AWS credentials and discover VPCs/subnets                                              |
-| `playbooks/pb-services-host.yaml`  | Provision VPC, security group, key pair, Vault KMS key and IAM role, RHEL EC2, and Elastic IP |
-| `playbooks/pb-directory-host.yaml` | Provision the directory host (RHEL EC2, security group, Elastic IP) and its DNS records       |
-| `playbooks/pb-directory.yaml`      | Install Red Hat IdM; manage access groups, users, and LDAP bind accounts                      |
-| `playbooks/pb-services-stack.yaml` | DNS, Caddy TLS proxy, Keycloak (with IdM federation), Nexus, Vault, oauth2-proxy SSO          |
-| `playbooks/pb-workstation.yaml`    | Workstation sign-in through Keycloak with SSSD (Fedora 42+, RHEL 10)                          |
+| Playbook                           | Purpose                                                                                                           |
+| :---                               | :---                                                                                                              |
+| `playbooks/pb-configure-aws.yaml`  | Validate AWS; create the VPC, security groups, key pair, Vault KMS key and IAM role, Elastic IPs, and DNS records |
+| `playbooks/pb-services-host.yaml`  | Create the services host (RHEL EC2) and associate its Elastic IP                                                  |
+| `playbooks/pb-directory-host.yaml` | Create the directory host (RHEL EC2) and associate its Elastic IP                                                 |
+| `playbooks/pb-directory.yaml`      | Install Red Hat IdM; manage access groups, users, and LDAP bind accounts                                          |
+| `playbooks/pb-services-stack.yaml` | Caddy TLS proxy, Keycloak (with IdM federation), Nexus, Vault, oauth2-proxy SSO                                   |
+| `playbooks/pb-workstation.yaml`    | Workstation sign-in through Keycloak with SSSD (Fedora 42+, RHEL 10)                                              |
 
 ```shell
-ansible-playbook playbooks/pb-validate-aws.yaml
+ansible-playbook playbooks/pb-configure-aws.yaml
 ansible-playbook playbooks/pb-services-host.yaml
 ansible-playbook playbooks/pb-directory-host.yaml
 ansible-playbook playbooks/pb-directory.yaml
@@ -299,7 +299,7 @@ Open `https://artifacts.exarep.com`, sign in at Keycloak with the `idp_username`
 
 Vault listens on plain HTTP inside the container; Caddy terminates TLS for `secrets.exarep.com`. The playbook sets the data and log directories to the container's `vault` user (UID 100, GID 1000).
 
-Vault auto-unseals via an AWS KMS key (`exarep-vault-unseal`). The `pb-services-host.yaml` playbook creates the KMS key, IAM role, and instance profile; the `pb-services-stack.yaml` playbook automatically initializes Vault on first deploy.
+Vault auto-unseals via an AWS KMS key (`exarep-vault-unseal`). The `pb-configure-aws.yaml` playbook creates the KMS key, IAM role, and instance profile; `pb-services-host.yaml` attaches the role to the instance; the `pb-services-stack.yaml` playbook automatically initializes Vault on first deploy.
 
 After first run, the root token and recovery keys are saved to `.vault-init.json` (gitignored). Vault auto-unseals on every container or host restart — no manual intervention required.
 

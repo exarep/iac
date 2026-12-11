@@ -1,0 +1,59 @@
+---
+# Cloudflare is authoritative for the domain. The Route53 zone mirrors the same
+# records so AWS can take over DNS by changing the name servers.
+
+- name: Set DNS records
+  ansible.builtin.set_fact:
+    aws_environment_dns_records:
+      - name: "{{ services_hostname }}"
+        ip: "{{ aws_environment_eips[services_hostname] }}"
+      - name: "{{ idp_hostname }}"
+        ip: "{{ aws_environment_eips[services_hostname] }}"
+      - name: "{{ artifact_hostname }}"
+        ip: "{{ aws_environment_eips[services_hostname] }}"
+      - name: "{{ vault_hostname }}"
+        ip: "{{ aws_environment_eips[services_hostname] }}"
+      - name: "{{ directory_hostname }}"
+        ip: "{{ aws_environment_eips[directory_hostname] }}"
+
+- name: Ensure Route53 hosted zone exists
+  amazon.aws.route53_zone:
+    zone: "{{ domain_name }}"
+    comment: Exarep DNS managed in AWS
+    state: present
+
+- name: Ensure Route53 A records exist
+  amazon.aws.route53:
+    state: present
+    zone: "{{ domain_name }}"
+    record: "{{ item.name }}"
+    type: A
+    ttl: 60
+    value: "{{ item.ip }}"
+    overwrite: true
+    wait: true
+  loop: "{{ aws_environment_dns_records }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Ensure Cloudflare A records exist
+  community.general.cloudflare_dns:
+    zone: "{{ domain_name }}"
+    api_token: "{{ cloudflare_api_token }}"
+    record: "{{ item.name | split('.') | first }}"
+    type: A
+    value: "{{ item.ip }}"
+    ttl: 60
+    solo: true
+    state: present
+  loop: "{{ aws_environment_dns_records }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Display environment summary
+  ansible.builtin.debug:
+    msg:
+      - "VPC: {{ aws_environment_vpc.vpc.id }} ({{ services_host_vpc_cidr }})"
+      - "Elastic IPs: {{ aws_environment_eips }}"
+      - "DNS (Cloudflare and Route53): {{ aws_environment_dns_records | map(attribute='name') | join(', ') }}"

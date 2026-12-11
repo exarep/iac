@@ -1,0 +1,4 @@
+---
+aws_environment_eip_hostnames:
+  - "{{ services_hostname }}"
+  - "{{ directory_hostname }}"

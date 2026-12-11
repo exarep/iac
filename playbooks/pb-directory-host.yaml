@@ -1,8 +1,6 @@
 ---
-- name: Provision Exarep directory host (Red Hat IdM) and publish DNS
+- name: Provision Exarep directory host (Red Hat IdM)
   hosts: localhost
   gather_facts: false
-  vars_files:
-    - "{{ playbook_dir }}/../local_vars.yaml"
   roles:
     - role: directory_host

@@ -1,0 +1,105 @@
+---
+- name: Gather availability zones
+  amazon.aws.aws_az_info:
+    region: "{{ aws_region }}"
+  register: aws_environment_azs
+
+- name: Ensure VPC exists
+  amazon.aws.ec2_vpc_net:
+    name: "{{ services_host_vpc_name }}"
+    cidr_block: "{{ services_host_vpc_cidr }}"
+    region: "{{ aws_region }}"
+    dns_hostnames: true
+    dns_support: true
+    tags:
+      Name: "{{ services_host_vpc_name }}"
+    state: present
+  register: aws_environment_vpc
+
+- name: Ensure public subnet exists
+  amazon.aws.ec2_vpc_subnet:
+    vpc_id: "{{ aws_environment_vpc.vpc.id }}"
+    cidr: "{{ services_host_subnet_cidr }}"
+    az: "{{ aws_environment_azs.availability_zones[0].zone_name }}"
+    map_public: true
+    region: "{{ aws_region }}"
+    tags:
+      Name: "{{ services_host_vpc_name }}-public"
+    state: present
+  register: aws_environment_subnet
+
+- name: Ensure internet gateway exists
+  amazon.aws.ec2_vpc_igw:
+    vpc_id: "{{ aws_environment_vpc.vpc.id }}"
+    region: "{{ aws_region }}"
+    tags:
+      Name: "{{ services_host_vpc_name }}-igw"
+    state: present
+  register: aws_environment_igw
+
+- name: Ensure public route table exists
+  amazon.aws.ec2_vpc_route_table:
+    vpc_id: "{{ aws_environment_vpc.vpc.id }}"
+    region: "{{ aws_region }}"
+    tags:
+      Name: "{{ services_host_vpc_name }}-public"
+    subnets:
+      - "{{ aws_environment_subnet.subnet.id }}"
+    routes:
+      - dest: 0.0.0.0/0
+        gateway_id: "{{ aws_environment_igw.gateway_id }}"
+    state: present
+
+- name: Ensure services host security group exists
+  amazon.aws.ec2_security_group:
+    name: "{{ services_hostname }}"
+    description: Security group for Exarep services host
+    vpc_id: "{{ aws_environment_vpc.vpc.id }}"
+    region: "{{ aws_region }}"
+    rules:
+      - proto: tcp
+        ports:
+          - 22
+        cidr_ip: 0.0.0.0/0
+        rule_desc: SSH
+      - proto: tcp
+        ports:
+          - 80
+        cidr_ip: 0.0.0.0/0
+        rule_desc: HTTP ACME
+      - proto: tcp
+        ports:
+          - 443
+        cidr_ip: 0.0.0.0/0
+        rule_desc: HTTPS
+    tags:
+      Name: "{{ services_hostname }}"
+    state: present
+  register: aws_environment_services_sg
+
+# The IdM web UI is public. LDAPS is reachable only from the services host.
+- name: Ensure directory host security group exists
+  amazon.aws.ec2_security_group:
+    name: "{{ directory_hostname }}"
+    description: Security group for Exarep directory host (Red Hat IdM)
+    vpc_id: "{{ aws_environment_vpc.vpc.id }}"
+    region: "{{ aws_region }}"
+    rules:
+      - proto: tcp
+        ports:
+          - 22
+        cidr_ip: 0.0.0.0/0
+        rule_desc: SSH
+      - proto: tcp
+        ports:
+          - 443
+        cidr_ip: 0.0.0.0/0
+        rule_desc: IdM web UI
+      - proto: tcp
+        ports:
+          - 636
+        group_id: "{{ aws_environment_services_sg.group_id }}"
+        rule_desc: LDAPS from the services host
+    tags:
+      Name: "{{ directory_hostname }}"
+    state: present

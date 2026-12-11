@@ -1,0 +1,64 @@
+---
+- name: Ensure local SSH directory exists
+  ansible.builtin.file:
+    path: "{{ services_host_key_path | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Ensure EC2 key pair exists
+  amazon.aws.ec2_key:
+    name: "{{ services_host_key_name }}"
+    region: "{{ aws_region }}"
+    file_name: "{{ services_host_key_path }}"
+    key_type: ed25519
+    state: present
+  no_log: true
+
+- name: Ensure private key file permissions
+  ansible.builtin.file:
+    path: "{{ services_host_key_path }}"
+    mode: "0600"
+  when: services_host_key_path is exists
+
+- name: Ensure Vault auto-unseal KMS key exists
+  amazon.aws.kms_key:
+    alias: "{{ vault_kms_key_alias }}"
+    description: Vault auto-unseal key for Exarep services host
+    region: "{{ aws_region }}"
+    enabled: true
+    key_usage: ENCRYPT_DECRYPT
+    key_spec: SYMMETRIC_DEFAULT
+    tags:
+      Name: "{{ vault_kms_key_alias }}"
+    state: present
+  register: aws_environment_kms_key
+
+- name: Ensure Vault KMS unseal IAM policy exists
+  amazon.aws.iam_managed_policy:
+    policy_name: exarep-vault-kms-unseal
+    policy:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Action:
+            - kms:Encrypt
+            - kms:Decrypt
+            - kms:DescribeKey
+          Resource: "{{ aws_environment_kms_key.key_arn }}"
+    state: present
+  register: aws_environment_kms_policy
+
+- name: Ensure Vault IAM role and instance profile exist
+  amazon.aws.iam_role:
+    name: "{{ vault_instance_role }}"
+    assume_role_policy_document:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Principal:
+            Service: ec2.amazonaws.com
+          Action: sts:AssumeRole
+    managed_policies:
+      - "{{ aws_environment_kms_policy.policy.arn }}"
+    create_instance_profile: true
+    state: present
