@@ -60,6 +60,7 @@ lightwell_username: "replace-me"
 lightwell_token: "replace-me"
 artifacts_pipeline_client_secret: "generate-a-strong-password"
 vault_oidc_client_secret: "generate-a-strong-password"
+linux_login_client_secret: "generate-a-strong-password"
 idm_admin_password: "generate-a-strong-password"
 idm_directory_manager_password: "generate-a-strong-password"
 idm_keycloak_bind_password: "generate-a-strong-password"
@@ -205,6 +206,35 @@ The script writes these files and rewrites them on each sign-in. It never overwr
 
 Nexus admits only identities with a Nexus user record. The pipeline service account (`service-account-artifacts-pipeline`) gets a record with the read-only `exarep-read` role. Nexus has no default role, so every identity's access comes from its own record.
 
+### Workstation sign-in through Keycloak
+
+`pb-workstation.yaml` sets up Fedora (42 or later) or RHEL 10 workstations so people sign in with their Exarep account through Keycloak. It uses SSSD's IdP provider (`id_provider = idp`, package `sssd-idp`, a Technology Preview in RHEL 10). There is no domain join: the workstation only needs HTTPS to `auth.exarep.com`, and IdM stays private.
+
+```shell
+# Another machine (SSH, sudo password prompted)
+ansible-playbook playbooks/pb-workstation.yaml -i fedora1.example.lan, -e workstation_hosts=fedora1.example.lan -u you -K
+
+# On the workstation itself
+ansible-playbook playbooks/pb-workstation.yaml -i localhost, -c local -e workstation_hosts=localhost -K
+```
+
+How it works:
+
+- **Keycloak** (`pb-services-stack.yaml`): the `linux-login` client offers the device flow. Its service account has only `view-users`, `query-users`, and `query-groups`, which SSSD uses to look up users and groups. With `linux_login_require_otp: true`, the client signs users in through the `exarep-password-otp` flow: password and one-time code on every sign-in, with no cookie step, so an existing Keycloak session cannot skip the code. Users without a code set one up at their first sign-in.
+- **Workstation:** SSSD shows `Authenticate at "https://auth.exarep.com/realms/exarep/device?user_code=..."`; the user approves in a browser and presses ENTER. `authselect` uses the `sssd` profile with `with-mkhomedir` and `with-switchable-auth`. `access_provider = simple` allows `workstation_login_groups`; `/etc/sudoers.d/exarep` gives `sudo` to `workstation_admin_groups`. `sudo` asks for another device approval.
+- **IDs:** SSSD generates UIDs and GIDs from names (around 1.3 billion), the same on every workstation.
+
+Verified in a Fedora 45 container (2026-12-10): frank signs in and gets a home directory, mary (`leadership`) is refused, priya runs `sudo`, and the playbook is idempotent.
+
+Limits:
+
+- **No offline sign-in.** With Keycloak unreachable, SSSD falls back to a password prompt, but IdP users have no cached password. Keep a local admin account on each workstation.
+- **GDM:** `with-switchable-auth` and `pam_json_services = gdm-switchable-auth` enable web sign-in on the GNOME login screen; not yet verified with IdP accounts.
+- **Client secret:** `linux_login_client_secret` is stored in `/etc/sssd/sssd.conf` (root and the `sssd` group) on every workstation; the client can only read users and groups.
+- **Rootless Podman** for IdP users needs `/etc/subuid` and `/etc/subgid` ranges, which the playbook does not create yet.
+
+Testing notes: `sssctl user-checks` does not print the device link, so test with `su` under a terminal. In a rootless Podman test container, the generated IDs fall outside the container's ID mapping (`su: cannot set groups`); set `idmap_range_min`, `idmap_range_max`, and `idmap_range_size` to fit the mapping for tests only.
+
 ### RHDP AWS Blank Open Environment
 
 Create a temporary AWS Blank Open Environment from the Red Hat Demo Platform. Use the access key and secret from that environment with `aws configure`. Preferred region is `us-east-2`.
@@ -223,12 +253,14 @@ playbooks/
   pb-directory-host.yaml
   pb-directory.yaml
   pb-services-stack.yaml
+  pb-workstation.yaml
 roles/
   services_host/
   services_dns/
   directory_host/
   directory_server/
   services_stack/
+  workstation_login/
 ansible.cfg
 ```
 
@@ -241,6 +273,7 @@ ansible.cfg
 | `playbooks/pb-directory-host.yaml` | Provision the directory host (RHEL EC2, security group, Elastic IP) and its DNS records       |
 | `playbooks/pb-directory.yaml`      | Install Red Hat IdM; manage access groups, users, and LDAP bind accounts                      |
 | `playbooks/pb-services-stack.yaml` | DNS, Caddy TLS proxy, Keycloak (with IdM federation), Nexus, Vault, oauth2-proxy SSO          |
+| `playbooks/pb-workstation.yaml`    | Workstation sign-in through Keycloak with SSSD (Fedora 42+, RHEL 10)                          |
 
 ```shell
 ansible-playbook playbooks/pb-validate-aws.yaml

@@ -14,6 +14,8 @@ oauth2_proxy_cookie_secret: "generate-a-32-byte-urlsafe-secret"
 nexus_admin_password: "generate-a-strong-password"
 artifacts_pipeline_client_secret: "generate-a-strong-password"
 vault_oidc_client_secret: "generate-a-strong-password"
+# Keycloak client for workstation sign-in (pb-workstation.yaml); stored on each workstation.
+linux_login_client_secret: "generate-a-strong-password"
 idp_username: demo
 idp_password: "replace-me"
 # Red Hat Lightwell repository credentials (required)

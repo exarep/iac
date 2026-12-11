@@ -79,6 +79,17 @@ vault_oidc_client_id: vault
 vault_oidc_token_ttl: 8h
 vault_kv_mount: secret
 
+# Workstation sign-in through Keycloak (pb-workstation.yaml). SSSD on Fedora uses
+# the linux-login client: the device flow for sign-in, and its service account
+# (view and query users and groups only) for lookups. Sign-in through this client
+# always asks for the password and a one-time code (TOTP), even with an existing
+# Keycloak session. linux_login_client_secret goes in local_vars.yaml.
+linux_login_client_id: linux-login
+linux_login_require_otp: true
+# Groups that may sign in to workstations, and groups that get sudo.
+workstation_login_groups: [developers, ops, platform-engineers]
+workstation_admin_groups: [platform-engineers]
+
 # Nexus Community Edition serves no components until its EULA is accepted
 # (https://links.sonatype.com/products/nxrm/ce-eula). Exarep accepts it.
 nexus_accept_eula: true

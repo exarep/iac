@@ -1,0 +1,17 @@
+---
+# Set up Fedora (42 or later) or RHEL 10 workstations to sign in with Exarep
+# accounts through Keycloak. Pass the target, for example:
+#   ansible-playbook playbooks/pb-workstation.yaml -i fedora1.example.lan, \
+#     -e workstation_hosts=fedora1.example.lan -u you -K
+# or on the workstation itself:
+#   ansible-playbook playbooks/pb-workstation.yaml -i localhost, -c local \
+#     -e workstation_hosts=localhost -K
+- name: Configure workstation sign-in through Keycloak
+  hosts: "{{ workstation_hosts }}"
+  become: true
+  # Loaded explicitly: an ad-hoc target (-i host,) does not pick up group_vars/.
+  vars_files:
+    - "{{ playbook_dir }}/../group_vars/all.yaml"
+    - "{{ playbook_dir }}/../local_vars.yaml"
+  roles:
+    - role: workstation_login

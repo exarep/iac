@@ -6,7 +6,8 @@
       - idm_ca_pem | default('') | length > 0
       - idm_keycloak_bind_password | default('') | length > 0
       - idm_nexus_bind_password | default('') | length > 0
-    fail_msg: Run pb-directory-host.yaml and pb-directory.yaml first, and set the idm_* passwords in local_vars.yaml.
+      - linux_login_client_secret | default('') | length > 0
+    fail_msg: Run pb-directory-host.yaml and pb-directory.yaml first, and set the idm_* passwords and linux_login_client_secret in local_vars.yaml.
     quiet: true
 
 - name: Install Podman and container tools
@@ -194,6 +195,13 @@
 - name: Configure Keycloak clients for command-line and pipeline artifact access
   ansible.builtin.include_tasks:
     file: keycloak_clients.yaml
+    apply:
+      delegate_to: localhost
+      become: false
+
+- name: Configure the Keycloak client for workstation sign-in
+  ansible.builtin.include_tasks:
+    file: keycloak_linux_login.yaml
     apply:
       delegate_to: localhost
       become: false

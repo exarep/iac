@@ -1,0 +1,75 @@
+---
+# Workstation sign-in through Keycloak with SSSD's IdP provider. No domain join:
+# the workstation only needs HTTPS to the identity provider.
+
+- name: Require the linux-login client secret
+  ansible.builtin.assert:
+    that: linux_login_client_secret | default('') | length > 0
+    fail_msg: Set linux_login_client_secret in local_vars.yaml and run pb-services-stack.yaml first.
+    quiet: true
+
+- name: Require Fedora or RHEL 10 or later
+  ansible.builtin.assert:
+    that: >-
+      (ansible_facts.distribution == 'Fedora' and ansible_facts.distribution_major_version | int >= 42)
+      or (ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version | int >= 10)
+    fail_msg: SSSD's IdP provider needs Fedora 42 or later, or RHEL 10 or later.
+    quiet: true
+
+- name: Install SSSD with the IdP provider
+  ansible.builtin.dnf:
+    name:
+      - sssd
+      - sssd-idp
+      - sssd-tools
+      - authselect
+      - oddjob-mkhomedir
+    state: present
+
+- name: Configure SSSD
+  ansible.builtin.template:
+    src: sssd.conf.j2
+    dest: /etc/sssd/sssd.conf
+    # sssd runs unprivileged; its unit sets root:sssd and group read on start.
+    owner: root
+    group: sssd
+    mode: "0640"
+  notify: Restart sssd
+
+# with-mkhomedir creates home directories at first sign-in. with-switchable-auth
+# lets GDM offer web sign-in. Local accounts keep working.
+- name: Read the current authselect profile
+  ansible.builtin.command:
+    cmd: authselect current --raw
+  register: workstation_authselect
+  changed_when: false
+  failed_when: false
+
+- name: Select the SSSD authselect profile
+  ansible.builtin.command:
+    cmd: authselect select sssd with-mkhomedir with-switchable-auth --force
+  when: workstation_authselect.stdout.split() | sort != ['sssd', 'with-mkhomedir', 'with-switchable-auth'] | sort
+  changed_when: true
+  notify: Update dconf
+
+- name: Grant sudo to workstation admin groups
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/exarep
+    content: |
+      # Managed by Ansible (iac pb-workstation.yaml).
+      {% for group in workstation_admin_groups %}
+      %{{ group }} ALL=(ALL) ALL
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Enable SSSD and oddjobd
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - sssd
+    - oddjobd

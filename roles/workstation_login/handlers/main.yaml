@@ -1,0 +1,11 @@
+---
+- name: Restart sssd
+  ansible.builtin.systemd_service:
+    name: sssd
+    state: restarted
+
+- name: Update dconf
+  ansible.builtin.command:
+    cmd: dconf update
+  changed_when: true
+  failed_when: false

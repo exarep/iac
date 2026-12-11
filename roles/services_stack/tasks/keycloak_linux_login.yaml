@@ -1,0 +1,181 @@
+---
+# Keycloak client for workstation sign-in with SSSD (id_provider = idp):
+# device flow for users, service account for user and group lookups.
+# With linux_login_require_otp, the client signs users in through a flow that
+# always asks for the password and a one-time code. The flow has no cookie step,
+# so an existing Keycloak session cannot skip the code.
+# Runs after keycloak_clients.yaml, which sets keycloak_admin_api and keycloak_admin_headers.
+
+- name: Set the password and one-time code flow alias
+  ansible.builtin.set_fact:
+    linux_login_flow_alias: exarep-password-otp
+
+- name: Read authentication flows
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_flows
+
+- name: Create the password and one-time code flow
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body:
+      alias: "{{ linux_login_flow_alias }}"
+      description: Password and one-time code on every sign-in (no session reuse)
+      providerId: basic-flow
+      topLevel: true
+      builtIn: false
+    status_code: [201]
+  when: keycloak_flows.json | selectattr('alias', 'equalto', linux_login_flow_alias) | list | length == 0
+  changed_when: true
+
+- name: Read the flow executions
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows/{{ linux_login_flow_alias | urlencode }}/executions"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: linux_login_flow_executions
+
+- name: Add the password and one-time code steps
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows/{{ linux_login_flow_alias | urlencode }}/executions/execution"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body:
+      provider: "{{ item }}"
+    status_code: [201]
+  loop:
+    - auth-username-password-form
+    - auth-otp-form
+  when: linux_login_flow_executions.json | selectattr('providerId', 'equalto', item) | list | length == 0
+  changed_when: true
+
+- name: Read the flow executions after adding steps
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows/{{ linux_login_flow_alias | urlencode }}/executions"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: linux_login_flow_executions
+
+# A required one-time code step also makes users without a code set one up.
+- name: Make both steps required
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows/{{ linux_login_flow_alias | urlencode }}/executions"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ item | combine({'requirement': 'REQUIRED'}) }}"
+    status_code: [202, 204]
+  loop: "{{ linux_login_flow_executions.json }}"
+  loop_control:
+    label: "{{ item.providerId }}"
+  when: item.requirement != 'REQUIRED'
+  changed_when: true
+
+- name: Read the flow ID
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/authentication/flows"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: keycloak_flows_after
+
+- name: Set the linux-login client settings
+  ansible.builtin.set_fact:
+    linux_login_client:
+      clientId: "{{ linux_login_client_id }}"
+      name: Workstation sign-in (SSSD)
+      enabled: true
+      protocol: openid-connect
+      publicClient: false
+      clientAuthenticatorType: client-secret
+      secret: "{{ linux_login_client_secret }}"
+      standardFlowEnabled: false
+      implicitFlowEnabled: false
+      directAccessGrantsEnabled: false
+      serviceAccountsEnabled: true
+      consentRequired: false
+      attributes:
+        oauth2.device.authorization.grant.enabled: "true"
+      authenticationFlowBindingOverrides: >-
+        {{ {'browser': (keycloak_flows_after.json | selectattr('alias', 'equalto', linux_login_flow_alias) | first).id}
+           if linux_login_require_otp | bool else {} }}
+  no_log: true
+
+- name: Look up the linux-login client
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients?clientId={{ linux_login_client_id | urlencode }}"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: linux_login_lookup
+
+- name: Create the linux-login client
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ linux_login_client }}"
+    status_code: [201]
+  when: linux_login_lookup.json | length == 0
+  changed_when: true
+  no_log: true
+
+# authenticationFlowBindingOverrides is replaced, not merged, so turning off the
+# one-time code requirement removes the override.
+- name: Update the linux-login client
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ linux_login_lookup.json[0].id }}"
+    method: PUT
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: >-
+      {{ linux_login_lookup.json[0] | combine(linux_login_client, recursive=true)
+         | combine({'authenticationFlowBindingOverrides': linux_login_client.authenticationFlowBindingOverrides}) }}
+    status_code: [204]
+  when: linux_login_lookup.json | length > 0
+  changed_when: false
+  no_log: true
+
+- name: Read the linux-login client ID
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients?clientId={{ linux_login_client_id | urlencode }}"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: linux_login_client_info
+
+- name: Read the linux-login service account user
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ linux_login_client_info.json[0].id }}/service-account-user"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: linux_login_service_account
+
+- name: Find the realm-management client
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients?clientId=realm-management"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: realm_management_client
+
+- name: Read realm-management roles
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/clients/{{ realm_management_client.json[0].id }}/roles"
+    headers: "{{ keycloak_admin_headers }}"
+    status_code: [200]
+  register: realm_management_roles
+
+# SSSD looks up users and groups through the admin REST API; these roles are read-only.
+- name: Grant the service account read-only user and group lookups
+  ansible.builtin.uri:
+    url: "{{ keycloak_admin_api }}/users/{{ linux_login_service_account.json.id }}/role-mappings/clients/{{ realm_management_client.json[0].id }}"
+    method: POST
+    headers: "{{ keycloak_admin_headers }}"
+    body_format: json
+    body: "{{ realm_management_roles.json | selectattr('name', 'in', ['view-users', 'query-users', 'query-groups']) | list }}"
+    status_code: [204]
+  changed_when: false

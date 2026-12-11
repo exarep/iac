@@ -1,0 +1,33 @@
+# Managed by Ansible (iac pb-workstation.yaml). Do not edit.
+# Users sign in through Keycloak ({{ idp_hostname }}, realm {{ keycloak_realm }}):
+# the device flow for authentication, the admin REST API for users and groups.
+[sssd]
+services = nss, pam
+domains = {{ keycloak_realm }}
+
+[domain/{{ keycloak_realm }}]
+id_provider = idp
+auth_provider = idp
+idp_type = keycloak:https://{{ idp_hostname }}/admin/realms/{{ keycloak_realm }}/
+idp_client_id = {{ linux_login_client_id }}
+idp_client_secret = {{ linux_login_client_secret }}
+idp_token_endpoint = https://{{ idp_hostname }}/realms/{{ keycloak_realm }}/protocol/openid-connect/token
+idp_userinfo_endpoint = https://{{ idp_hostname }}/realms/{{ keycloak_realm }}/protocol/openid-connect/userinfo
+idp_device_auth_endpoint = https://{{ idp_hostname }}/realms/{{ keycloak_realm }}/protocol/openid-connect/auth/device
+idp_id_scope = profile
+idp_auth_scope = openid profile email
+# Polling for the device approval can take about 10 seconds; the default
+# request timeout (10) cuts it off.
+idp_request_timeout = 60
+auto_private_groups = true
+use_fully_qualified_names = false
+fallback_homedir = /home/%u
+default_shell = /bin/bash
+cache_credentials = true
+# Only these Keycloak (IdM) groups may sign in.
+access_provider = simple
+simple_allow_groups = {{ workstation_login_groups | join(', ') }}
+
+[pam]
+# Lets GDM offer web sign-in next to the password.
+pam_json_services = gdm-switchable-auth
